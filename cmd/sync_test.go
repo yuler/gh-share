@@ -21,63 +21,11 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func TestRunSyncAssetsIfExistsSkipsMissingRepo(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "nonexistent-share")
-	cfg := &config.Config{
-		Owner:    "yuler",
-		RepoName: "share",
-		FullRepo: "yuler/share",
-		LocalDir: dir,
-	}
-
-	var out bytes.Buffer
-	changed, err := runSyncAssets(cfg, false, true, &out)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if changed {
-		t.Fatalf("expected changed=false for missing repo")
-	}
-	if out.Len() != 0 {
-		t.Fatalf("expected silent skip, got %q", out.String())
-	}
-}
-
-func TestRunSyncAssetsDraftAndIdempotent(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	cfg := &config.Config{
-		Owner:    "yuler",
-		RepoName: "share",
-		FullRepo: "yuler/share",
-		LocalDir: dir,
-	}
-
-	var out bytes.Buffer
-	changed, err := runSyncAssets(cfg, true, true, &out)
-	if err != nil || !changed {
-		t.Fatalf("first draft sync: changed=%v err=%v", changed, err)
-	}
-	if !strings.Contains(out.String(), "draft mode") {
-		t.Fatalf("expected draft mode message, got %q", out.String())
-	}
-
-	out.Reset()
-	changed, err = runSyncAssets(cfg, true, false, &out)
-	if err != nil || changed {
-		t.Fatalf("second draft sync: changed=%v err=%v", changed, err)
-	}
-	if !strings.Contains(out.String(), "already up to date") {
-		t.Fatalf("expected up-to-date message, got %q", out.String())
-	}
-}
-
-func TestRunSyncAssetsCommitsAndPushesToRemote(t *testing.T) {
+func setupTestShareRepo(t *testing.T) (remoteDir, localDir string, cfg *config.Config) {
+	t.Helper()
 	tmp := t.TempDir()
-	remoteDir := filepath.Join(tmp, "remote.git")
-	localDir := filepath.Join(tmp, "local")
+	remoteDir = filepath.Join(tmp, "remote.git")
+	localDir = filepath.Join(tmp, "local")
 
 	if err := os.MkdirAll(remoteDir, 0755); err != nil {
 		t.Fatal(err)
@@ -102,37 +50,257 @@ func TestRunSyncAssetsCommitsAndPushesToRemote(t *testing.T) {
 	runGit(t, localDir, "commit", "-m", "initial stale assets")
 	runGit(t, localDir, "push", "-u", "origin", "main")
 
-	cfg := &config.Config{
+	cfg = &config.Config{
 		Owner:    "yuler",
 		RepoName: "share",
 		FullRepo: "yuler/share",
 		LocalDir: localDir,
 	}
+	return remoteDir, localDir, cfg
+}
+
+func TestDiffEmbeddedSyncFilesExcludesSkill(t *testing.T) {
+	dir := t.TempDir()
+	changes, err := diffEmbeddedSyncFiles(dir)
+	if err != nil {
+		t.Fatalf("diffEmbeddedSyncFiles failed: %v", err)
+	}
+	var sawAsset, sawTemplate bool
+	for _, c := range changes {
+		if strings.HasPrefix(c.Path, "skill/") {
+			t.Fatalf("unexpected skill file in sync diff: %s", c.Path)
+		}
+		if strings.HasPrefix(c.Path, "assets/") {
+			sawAsset = true
+		}
+		if strings.HasPrefix(c.Path, "templates/") {
+			sawTemplate = true
+		}
+	}
+	if !sawAsset || !sawTemplate {
+		t.Fatalf("expected both assets and templates in sync diff, got asset=%v template=%v", sawAsset, sawTemplate)
+	}
+}
+
+func TestRunSyncIfExistsSkipsMissingRepo(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nonexistent-share")
+	cfg := &config.Config{
+		Owner:    "yuler",
+		RepoName: "share",
+		FullRepo: "yuler/share",
+		LocalDir: dir,
+	}
 
 	var out bytes.Buffer
-	changed, err := runSyncAssets(cfg, false, true, &out)
+	changed, err := runSync(cfg, syncOptions{IfExists: true, Yes: true, Out: &out})
 	if err != nil {
-		t.Fatalf("runSyncAssets failed: %v", err)
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if changed {
+		t.Fatalf("expected changed=false for missing repo")
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected silent skip, got %q", out.String())
+	}
+}
+
+func TestRunSyncDraftAndIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Owner:    "yuler",
+		RepoName: "share",
+		FullRepo: "yuler/share",
+		LocalDir: dir,
+	}
+
+	var out bytes.Buffer
+	changed, err := runSync(cfg, syncOptions{Draft: true, IfExists: true, Out: &out})
+	if err != nil || !changed {
+		t.Fatalf("first draft sync: changed=%v err=%v", changed, err)
+	}
+	if !strings.Contains(out.String(), "draft mode") {
+		t.Fatalf("expected draft mode message, got %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "templates", "note", "index.html")); err != nil {
+		t.Fatalf("expected templates/note/index.html to be written: %v", err)
+	}
+
+	out.Reset()
+	changed, err = runSync(cfg, syncOptions{Draft: true, IfExists: false, Out: &out})
+	if err != nil || changed {
+		t.Fatalf("second draft sync: changed=%v err=%v", changed, err)
+	}
+	if !strings.Contains(out.String(), "already up to date") {
+		t.Fatalf("expected up-to-date message, got %q", out.String())
+	}
+}
+
+func TestRunSyncNonInteractivePrintsHintWithoutModifying(t *testing.T) {
+	_, localDir, cfg := setupTestShareRepo(t)
+
+	var out bytes.Buffer
+	changed, err := runSync(cfg, syncOptions{
+		IfExists:    true,
+		Interactive: false,
+		Out:         &out,
+	})
+	if err != nil {
+		t.Fatalf("runSync failed: %v", err)
+	}
+	if changed {
+		t.Fatalf("expected changed=false in non-interactive mode without --yes/--pr")
+	}
+	got := out.String()
+	if !strings.Contains(got, "assets/share.js") || !strings.Contains(got, "gh share sync --yes") {
+		t.Fatalf("expected outdated files and hint, got %q", got)
+	}
+	data, err := os.ReadFile(filepath.Join(localDir, "assets", "share.js"))
+	if err != nil || string(data) != "// stale" {
+		t.Fatalf("expected local share.js to remain untouched, got %q (err=%v)", string(data), err)
+	}
+}
+
+func TestRunSyncInteractiveSkipLeavesRepoUntouched(t *testing.T) {
+	_, localDir, cfg := setupTestShareRepo(t)
+
+	var out bytes.Buffer
+	changed, err := runSync(cfg, syncOptions{
+		IfExists:    true,
+		Interactive: true,
+		In:          strings.NewReader("s\n"),
+		Out:         &out,
+	})
+	if err != nil {
+		t.Fatalf("runSync failed: %v", err)
+	}
+	if changed {
+		t.Fatalf("expected changed=false when user skips")
+	}
+	if !strings.Contains(out.String(), "Skipped") {
+		t.Fatalf("expected skip confirmation, got %q", out.String())
+	}
+	data, err := os.ReadFile(filepath.Join(localDir, "assets", "share.js"))
+	if err != nil || string(data) != "// stale" {
+		t.Fatalf("expected local share.js to remain untouched, got %q (err=%v)", string(data), err)
+	}
+}
+
+func TestRunSyncInteractiveDefaultCommitsAndPushesToRemote(t *testing.T) {
+	remoteDir, localDir, cfg := setupTestShareRepo(t)
+
+	var out bytes.Buffer
+	changed, err := runSync(cfg, syncOptions{
+		IfExists:    true,
+		Interactive: true,
+		In:          strings.NewReader("\n"),
+		Out:         &out,
+	})
+	if err != nil {
+		t.Fatalf("runSync failed: %v", err)
 	}
 	if !changed {
-		t.Fatalf("expected changed=true for stale assets")
+		t.Fatalf("expected changed=true for stale assets/templates")
 	}
 	if !strings.Contains(out.String(), "Synced and pushed") {
 		t.Fatalf("unexpected output: %q", out.String())
 	}
 
 	lastMsg := runGit(t, remoteDir, "log", "-1", "--pretty=%s", "main")
-	if lastMsg != "✨ assets: sync share.js and share.css" {
-		t.Fatalf("remote latest commit = %q, want sync commit", lastMsg)
+	if !strings.HasPrefix(lastMsg, "✨ [templates] Sync templates and assets") {
+		t.Fatalf("remote latest commit = %q, want templates sync commit", lastMsg)
+	}
+	if _, err := os.Stat(filepath.Join(localDir, "templates", "note", "index.html")); err != nil {
+		t.Fatalf("expected templates/note/index.html to be synced: %v", err)
 	}
 
 	// Second run should be a quiet no-op when ifExists=true.
 	out.Reset()
-	changed, err = runSyncAssets(cfg, false, true, &out)
+	changed, err = runSync(cfg, syncOptions{
+		IfExists:    true,
+		Interactive: true,
+		In:          strings.NewReader("\n"),
+		Out:         &out,
+	})
 	if err != nil || changed {
 		t.Fatalf("second sync: changed=%v err=%v", changed, err)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("expected silent no-op on second ifExists sync, got %q", out.String())
+	}
+}
+
+func TestRunSyncInteractivePROpensPRAndRestoresBranch(t *testing.T) {
+	remoteDir, localDir, cfg := setupTestShareRepo(t)
+	mainHeadBefore := runGit(t, remoteDir, "rev-parse", "main")
+
+	var gotRepo, gotBranch, gotTitle, gotBody string
+	var out bytes.Buffer
+	changed, err := runSync(cfg, syncOptions{
+		IfExists:    true,
+		Interactive: true,
+		In:          strings.NewReader("p\n"),
+		Out:         &out,
+		CreatePR: func(_, fullRepo, headBranch, title, body string) (string, error) {
+			gotRepo = fullRepo
+			gotBranch = headBranch
+			gotTitle = title
+			gotBody = body
+			return "https://github.com/yuler/share/pull/42", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("runSync PR failed: %v", err)
+	}
+	if !changed {
+		t.Fatalf("expected changed=true for PR mode")
+	}
+	if gotRepo != "yuler/share" {
+		t.Fatalf("PR repo = %q, want yuler/share", gotRepo)
+	}
+	if !strings.HasPrefix(gotBranch, "chore/sync-templates-") {
+		t.Fatalf("PR branch = %q, want chore/sync-templates-*", gotBranch)
+	}
+	if !strings.HasPrefix(gotTitle, "✨ [templates] Sync templates and assets") {
+		t.Fatalf("PR title = %q", gotTitle)
+	}
+	if !strings.Contains(gotBody, "assets/share.js") || !strings.Contains(gotBody, "templates/note/index.html") {
+		t.Fatalf("PR body missing expected files: %q", gotBody)
+	}
+	if !strings.Contains(out.String(), "https://github.com/yuler/share/pull/42") {
+		t.Fatalf("expected PR URL in output, got %q", out.String())
+	}
+
+	// Local repo must be restored to main and remote main must be untouched.
+	if cur := runGit(t, localDir, "rev-parse", "--abbrev-ref", "HEAD"); cur != "main" {
+		t.Fatalf("local branch = %q, want main", cur)
+	}
+	if mainHeadAfter := runGit(t, remoteDir, "rev-parse", "main"); mainHeadAfter != mainHeadBefore {
+		t.Fatalf("remote main should not change in PR mode")
+	}
+	if branchMsg := runGit(t, remoteDir, "log", "-1", "--pretty=%s", gotBranch); branchMsg != gotTitle {
+		t.Fatalf("remote PR branch commit = %q, want %q", branchMsg, gotTitle)
+	}
+}
+
+func TestRunSyncAbortsOnDirtyTargetPaths(t *testing.T) {
+	_, localDir, cfg := setupTestShareRepo(t)
+	if err := os.WriteFile(filepath.Join(localDir, "assets", "share.js"), []byte("// uncommitted local edit"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	_, err := runSync(cfg, syncOptions{
+		IfExists: true,
+		Yes:      true,
+		Out:      &out,
+	})
+	if err == nil {
+		t.Fatalf("expected error when assets/share.js has uncommitted changes")
+	}
+	if !strings.Contains(err.Error(), "uncommitted") && !strings.Contains(err.Error(), "git pull failed") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

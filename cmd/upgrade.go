@@ -15,6 +15,8 @@ import (
 func init() {
 	var force bool
 	var noSync bool
+	var yes bool
+	var pr bool
 
 	c := &cobra.Command{
 		Use:   "upgrade",
@@ -29,15 +31,15 @@ func init() {
 				if _, lookErr := exec.LookPath("gh"); lookErr != nil {
 					return fmt.Errorf("gh-share is installed as a gh extension; run `gh extension upgrade share`")
 				}
-				c := exec.Command("gh", "extension", "upgrade", "share")
-				c.Stdout = cmd.OutOrStdout()
-				c.Stderr = cmd.ErrOrStderr()
-				c.Stdin = cmd.InOrStdin()
-				if err := c.Run(); err != nil {
+				extCmd := exec.Command("gh", "extension", "upgrade", "share")
+				extCmd.Stdout = cmd.OutOrStdout()
+				extCmd.Stderr = cmd.ErrOrStderr()
+				extCmd.Stdin = cmd.InOrStdin()
+				if err := extCmd.Run(); err != nil {
 					return err
 				}
 				if !noSync {
-					runPostUpgradeSync(exePath, cmd.OutOrStdout(), cmd.ErrOrStderr())
+					runPostUpgradeSync(exePath, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), yes, pr)
 				}
 				return nil
 			}
@@ -55,23 +57,25 @@ func init() {
 			}
 			if !res.Upgraded {
 				fmt.Fprintf(cmd.OutOrStdout(), "gh-share is already up to date (%s)\n", res.ToVersion)
-				return nil
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "Upgraded gh-share %s → %s\n", res.FromVersion, res.ToVersion)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Upgraded gh-share %s → %s\n", res.FromVersion, res.ToVersion)
 			if !noSync {
-				runPostUpgradeSync(exePath, cmd.OutOrStdout(), cmd.ErrOrStderr())
+				runPostUpgradeSync(exePath, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), yes, pr)
 			}
 			return nil
 		},
 	}
 	c.Flags().BoolVar(&force, "force", false, "Reinstall even if already on the latest version")
-	c.Flags().BoolVar(&noSync, "no-sync", false, "Skip syncing assets/share.js and share.css to your local share repo after upgrading")
+	c.Flags().BoolVar(&noSync, "no-sync", false, "Skip checking and syncing templates and assets to your local share repo")
+	c.Flags().BoolVarP(&yes, "yes", "y", false, "Commit and push template/asset updates without prompting")
+	c.Flags().BoolVar(&pr, "pr", false, "Open a pull request for template/asset updates instead of pushing directly")
 	rootCmd.AddCommand(c)
 }
 
-// runPostUpgradeSync invokes the newly upgraded binary so it writes its new embedded
-// assets/share.js and assets/share.css rather than the old process's embedded copy.
-func runPostUpgradeSync(exePath string, stdout, stderr io.Writer) {
+// runPostUpgradeSync invokes the (newly upgraded) binary so it compares and writes its
+// embedded assets/ and templates/ rather than the previous process's embedded copy.
+func runPostUpgradeSync(exePath string, stdin io.Reader, stdout, stderr io.Writer, yes, pr bool) {
 	args := []string{"sync", "--if-exists"}
 	if repoFlag != "" {
 		args = append(args, "--repo", repoFlag)
@@ -79,10 +83,17 @@ func runPostUpgradeSync(exePath string, stdout, stderr io.Writer) {
 	if dirFlag != "" {
 		args = append(args, "--dir", dirFlag)
 	}
+	if yes {
+		args = append(args, "--yes")
+	}
+	if pr {
+		args = append(args, "--pr")
+	}
 	c := exec.Command(exePath, args...)
+	c.Stdin = stdin
 	c.Stdout = stdout
 	c.Stderr = stderr
 	if err := c.Run(); err != nil {
-		fmt.Fprintf(stderr, "⚠️  Upgraded binary, but failed to sync share repo assets: %v\n   Run 'gh share sync' manually to update assets/share.js and share.css.\n", err)
+		fmt.Fprintf(stderr, "⚠️  Failed to sync share repo templates/assets: %v\n   Run 'gh share sync' manually to update templates and assets.\n", err)
 	}
 }
