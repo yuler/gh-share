@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,7 +82,7 @@ var initCmd = &cobra.Command{
 		cssFile := filepath.Join(cfg.LocalDir, "assets", "share.css")
 		if _, err := os.Stat(cssFile); os.IsNotExist(err) {
 			fmt.Println("✨ Bootstrapping templates and assets into local repo...")
-			if err := extractEmbedded(cfg.LocalDir); err != nil {
+			if err := extractEmbedded(cfg.LocalDir, cfg); err != nil {
 				return err
 			}
 			_ = git.AddAndCommit(cfg.LocalDir, ".", "🎉 init: starter templates and assets")
@@ -96,12 +97,28 @@ var initCmd = &cobra.Command{
 	},
 }
 
-func extractEmbedded(destDir string) error {
-	return fs.WalkDir(embedded.Content, ".", func(path string, d fs.DirEntry, err error) error {
+func siteCSSHref(cfg *config.Config) string {
+	if cfg != nil && cfg.BasePagesURL != "" {
+		if u, err := url.Parse(cfg.BasePagesURL); err == nil {
+			basePath := strings.TrimRight(u.Path, "/")
+			return basePath + "/assets/share.css"
+		}
+	}
+	if cfg != nil && cfg.RepoName != "" && !strings.EqualFold(cfg.RepoName, cfg.Owner+".github.io") {
+		return "/" + strings.Trim(cfg.RepoName, "/") + "/assets/share.css"
+	}
+	return "/assets/share.css"
+}
+
+func extractEmbedded(destDir string, cfg *config.Config) error {
+	err := fs.WalkDir(embedded.Content, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
+			return nil
+		}
+		if !strings.HasPrefix(path, "assets/") && !strings.HasPrefix(path, "templates/") {
 			return nil
 		}
 
@@ -110,13 +127,52 @@ func extractEmbedded(destDir string) error {
 			return err
 		}
 
-		outPath := filepath.Join(destDir, path)
+		outPath := filepath.Join(destDir, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
 			return err
 		}
 
 		return os.WriteFile(outPath, data, 0644)
 	})
+	if err != nil {
+		return err
+	}
+
+	var owner string
+	if cfg != nil {
+		owner = cfg.Owner
+	}
+	indexHTML, err := embedded.RenderSiteIndex(owner)
+	if err != nil {
+		return err
+	}
+	page404HTML, err := embedded.RenderSite404(siteCSSHref(cfg))
+	if err != nil {
+		return err
+	}
+	workflowYML, err := embedded.SiteSecretScanWorkflow()
+	if err != nil {
+		return err
+	}
+
+	siteFiles := []struct {
+		rel  string
+		data []byte
+	}{
+		{rel: "index.html", data: indexHTML},
+		{rel: "404.html", data: page404HTML},
+		{rel: ".github/workflows/secret-scan.yml", data: workflowYML},
+	}
+	for _, f := range siteFiles {
+		outPath := filepath.Join(destDir, filepath.FromSlash(f.rel))
+		if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(outPath, f.data, 0644); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func init() {

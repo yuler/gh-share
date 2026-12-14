@@ -81,3 +81,29 @@ func TestShareJSSecurityGuards(t *testing.T) {
 		}
 	}
 }
+
+func TestShareJSCopyA11y(t *testing.T) {
+	jsData, err := fs.ReadFile(embedded.Content, "assets/share.js")
+	if err != nil {
+		t.Fatalf("read embedded share.js: %v", err)
+	}
+	js := string(jsData)
+	for _, want := range []string{
+		`btn.setAttribute("aria-label", "Copy code snippet")`,
+		`aria-live`,
+		`"polite"`,
+		`sr-only`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("share.js missing copy button a11y hook %q", want)
+		}
+	}
+
+	cssData, err := fs.ReadFile(embedded.Content, "assets/share.css")
+	if err != nil {
+		t.Fatalf("read embedded share.css: %v", err)
+	}
+	if !strings.Contains(string(cssData), ".sr-only") {
+		t.Errorf("share.css missing .sr-only utility class for accessible live status region")
+	}
+}

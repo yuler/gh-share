@@ -395,6 +395,18 @@ details.msg > summary::after { content: " · " attr(data-role); opacity: 0.6; }
 }
 
 /* ---------------------------------------------------------------- share.js hooks */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .copy-btn {
   position: absolute;
   top: 0.4em; right: 0.4em;
