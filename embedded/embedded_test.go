@@ -104,3 +104,36 @@ func TestSiteSecretScanWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateUnlockSubmitAssets(t *testing.T) {
+	js, err := fs.ReadFile(Content, "assets/share.js")
+	if err != nil {
+		t.Fatalf("read share.js: %v", err)
+	}
+	for _, want := range []string{
+		`field.className = "private-field"`,
+		`input.enterKeyHint = "go"`,
+		`submit.type = "submit"`,
+		`submit.className = "private-submit"`,
+		`submit.setAttribute("aria-label", "Unlock")`,
+	} {
+		if !strings.Contains(string(js), want) {
+			t.Errorf("share.js missing %q", want)
+		}
+	}
+
+	css, err := fs.ReadFile(Content, "assets/share.css")
+	if err != nil {
+		t.Fatalf("read share.css: %v", err)
+	}
+	for _, want := range []string{
+		`.private-field`,
+		`.private-field .private-input`,
+		`.private-submit`,
+		`.private-submit:disabled`,
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("share.css missing %q", want)
+		}
+	}
+}
