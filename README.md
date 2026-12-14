@@ -87,6 +87,12 @@ gh share post secret.md --title "Internal Notes" --private
 # Private share with a per-post password (plus owner master-password recovery)
 gh share post spec.md --title "Partner Review" --password "temp-pass"
 
+# Keep the password out of shell history
+GH_SHARE_PASSWORD="temp-pass" gh share post spec.md --title "Partner Review"
+
+# Multi-file page: pass a directory (index.html with local css/js inlined), wait until live
+gh share post ./prototype --type raw --title "Prototype" --password "temp-pass" --wait
+
 # Private media (encrypted as .enc blob, decrypted in browser via Blob URL)
 gh share post diagram.png --type media --title "Architecture" --private
 
