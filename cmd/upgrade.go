@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 func init() {
 	var force bool
+	var noSync bool
 
 	c := &cobra.Command{
 		Use:   "upgrade",
@@ -31,7 +33,13 @@ func init() {
 				c.Stdout = cmd.OutOrStdout()
 				c.Stderr = cmd.ErrOrStderr()
 				c.Stdin = cmd.InOrStdin()
-				return c.Run()
+				if err := c.Run(); err != nil {
+					return err
+				}
+				if !noSync {
+					runPostUpgradeSync(exePath, cmd.OutOrStdout(), cmd.ErrOrStderr())
+				}
+				return nil
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -50,9 +58,31 @@ func init() {
 				return nil
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Upgraded gh-share %s → %s\n", res.FromVersion, res.ToVersion)
+			if !noSync {
+				runPostUpgradeSync(exePath, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}
 			return nil
 		},
 	}
 	c.Flags().BoolVar(&force, "force", false, "Reinstall even if already on the latest version")
+	c.Flags().BoolVar(&noSync, "no-sync", false, "Skip syncing assets/share.js and share.css to your local share repo after upgrading")
 	rootCmd.AddCommand(c)
+}
+
+// runPostUpgradeSync invokes the newly upgraded binary so it writes its new embedded
+// assets/share.js and assets/share.css rather than the old process's embedded copy.
+func runPostUpgradeSync(exePath string, stdout, stderr io.Writer) {
+	args := []string{"sync", "--if-exists"}
+	if repoFlag != "" {
+		args = append(args, "--repo", repoFlag)
+	}
+	if dirFlag != "" {
+		args = append(args, "--dir", dirFlag)
+	}
+	c := exec.Command(exePath, args...)
+	c.Stdout = stdout
+	c.Stderr = stderr
+	if err := c.Run(); err != nil {
+		fmt.Fprintf(stderr, "⚠️  Upgraded binary, but failed to sync share repo assets: %v\n   Run 'gh share sync' manually to update assets/share.js and share.css.\n", err)
+	}
 }

@@ -209,6 +209,11 @@ Examples:
 			CodeFile: filepath.Base(sourceFile),
 		}
 
+		assetsChanged, err := syncPrivateAssets(cfg.LocalDir)
+		if err != nil {
+			return fmt.Errorf("failed to sync share assets: %w", err)
+		}
+
 		var htmlContent string
 		if isPrivate {
 			var bodyHTML string
@@ -228,9 +233,6 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to build private HTML: %w", err)
 			}
-			if _, err = syncPrivateAssets(cfg.LocalDir); err != nil {
-				return fmt.Errorf("failed to sync private assets: %w", err)
-			}
 		} else {
 			htmlContent, err = pages.BuildHTML(content, opts, cfg.BasePagesURL)
 			if err != nil {
@@ -249,7 +251,7 @@ Examples:
 		}
 
 		if !postDraft {
-			paths := commitPaths(slug, isPrivate)
+			paths := commitPaths(slug, isPrivate || assetsChanged)
 			commitMsg := fmt.Sprintf("📝 share: %s", postTitle)
 			if isPrivate {
 				commitMsg = fmt.Sprintf("🔒 share: %s", postTitle)
