@@ -1,0 +1,17 @@
+[tools]
+go = "1.27"
+
+[tasks.dev]
+description = "Run gh-share via go run (pass args after --)"
+run = "go run ."
+
+[tasks.build]
+description = "Build the gh-share binary"
+run = "go build -o gh-share ."
+
+[tasks.test]
+description = "Run go vet and tests with race detector"
+run = """
+go vet ./...
+go test -race ./...
+"""
