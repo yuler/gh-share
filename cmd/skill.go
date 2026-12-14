@@ -7,7 +7,10 @@ import (
 	"github.com/yuler/gh-share/internal/skill"
 )
 
-var forceInstall bool
+var (
+	forceInstall bool
+	skillRef     string
+)
 
 var skillCmd = &cobra.Command{
 	Use:   "skill",
@@ -19,8 +22,11 @@ var skillInstallCmd = &cobra.Command{
 	Use:   "install",
 	Short: "Install the share skill globally for AI coding assistants",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		fmt.Println("🚀 Installing share skill globally...")
-		statuses, err := skill.Install(forceInstall)
+		fmt.Printf("🚀 Installing share skill (ref: %s) globally...\n", skillRef)
+		statuses, err := skill.Install(skill.InstallOptions{
+			Force: forceInstall,
+			Ref:   skillRef,
+		})
 		if err != nil {
 			return err
 		}
@@ -73,6 +79,7 @@ func printSkillStatus(statuses []skill.LocationStatus) {
 
 func init() {
 	skillInstallCmd.Flags().BoolVarP(&forceInstall, "force", "f", false, "Overwrite existing symlinks or files")
+	skillInstallCmd.Flags().StringVar(&skillRef, "ref", skill.DefaultRef, "Git ref (branch, tag, or commit) to fetch SKILL.md from")
 
 	skillCmd.AddCommand(skillInstallCmd)
 	skillCmd.AddCommand(skillStatusCmd)

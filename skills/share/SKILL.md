@@ -75,6 +75,13 @@ The fastest way to share content is using the `gh share` CLI:
   gh share list
   ```
 
+## Media storage & preventing Git repo bloat
+
+Git keeps every committed binary file in history forever, which slows down clones/pushes and quickly eats into GitHub Pages' 1 GB site limit.
+
+- **Keep the share Git repo lightweight**: commit only HTML, CSS, JS, and small compressed images (target < ~200 KB each, avoid > 1 MB). Compress screenshots/photos (WebP/JPEG/optimized PNG) before committing.
+- **Host videos and heavy media externally**: upload large videos, screen recordings, high-res assets, or archives to external storage—such as **GitHub Release assets**, **Cloudflare R2 / Stream**, or **YouTube**—and embed or link their public URLs from the share page instead of committing binaries to Git.
+
 ## Direct repo workflow
 
 If you need full control over custom HTML or multiple bundled assets (e.g. images next to `index.html`):

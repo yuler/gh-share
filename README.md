@@ -43,10 +43,12 @@ gh share init
 
 ### 2. Install the Agent Skill globally
 
-Install the embedded `share` skill across agent environments (`~/.agents/skills/share`, `~/.gemini/config/skills/share`, `~/.claude/skills/share`):
+Install the `share` skill (fetched from GitHub) across agent environments (`~/.agents/skills/share`, `~/.gemini/config/skills/share`, `~/.claude/skills/share`):
 
 ```bash
 gh share skill install
+# Optionally pin a branch, tag, or commit:
+gh share skill install --ref main
 ```
 
 ### 3. Share anything

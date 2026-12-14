@@ -1,13 +1,37 @@
 package skill
 
 import (
+	"bytes"
 	"fmt"
-	"io/fs"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-
-	"github.com/yuler/gh-share/embedded"
+	"strings"
+	"time"
 )
+
+const (
+	DefaultRawBase = "https://raw.githubusercontent.com/yuler/gh-share"
+	DefaultRef     = "main"
+	skillRepoPath  = "skills/share/SKILL.md"
+	defaultTimeout = 15 * time.Second
+)
+
+// maxSkillBytes caps the downloaded SKILL.md size (1 MB).
+// Declared as a var so unit tests can override it without allocating 1 MB.
+var maxSkillBytes int64 = 1 << 20
+
+// InstallOptions configures where SKILL.md is fetched from and installed to.
+type InstallOptions struct {
+	Force      bool
+	Ref        string
+	RawBase    string       // defaults to DefaultRawBase; injectable for tests
+	HTTPClient *http.Client // defaults to a 15s-timeout client
+	HomeDir    string       // defaults to os.UserHomeDir()
+}
 
 type LocationStatus struct {
 	Name      string
@@ -17,13 +41,16 @@ type LocationStatus struct {
 	Note      string
 }
 
-// GetLocations returns candidate skill install targets
+// GetLocations returns candidate skill install targets.
 func GetLocations() ([]LocationStatus, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return nil, err
 	}
+	return getLocations(home), nil
+}
 
+func getLocations(home string) []LocationStatus {
 	targets := []struct {
 		name string
 		path string
@@ -61,20 +88,23 @@ func GetLocations() ([]LocationStatus, error) {
 		statuses = append(statuses, st)
 	}
 
-	return statuses, nil
+	return statuses
 }
 
-// Install installs the embedded SKILL.md to ~/.agents and symlinks to agent platforms
-func Install(force bool) ([]LocationStatus, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
+// Install downloads SKILL.md from GitHub raw and installs it to ~/.agents with symlinks to agent platforms.
+func Install(opts InstallOptions) ([]LocationStatus, error) {
+	home := opts.HomeDir
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	// 1. Read embedded SKILL.md
-	skillData, err := fs.ReadFile(embedded.Content, "skill/SKILL.md")
+	skillData, err := fetchSkill(opts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read embedded skill: %w", err)
+		return nil, err
 	}
 
 	// Primary location: ~/.agents/skills/share/SKILL.md
@@ -99,8 +129,8 @@ func Install(force bool) ([]LocationStatus, error) {
 			targetLink := filepath.Join(parent, "share")
 			lstat, lerr := os.Lstat(targetLink)
 			if lerr == nil {
-				if force {
-					_ = os.Remove(targetLink)
+				if opts.Force {
+					_ = os.RemoveAll(targetLink)
 					_ = os.Symlink(primaryDir, targetLink)
 				} else if lstat.Mode()&os.ModeSymlink == 0 {
 					// directory already exists; write file inside
@@ -112,10 +142,10 @@ func Install(force bool) ([]LocationStatus, error) {
 		}
 	}
 
-	return GetLocations()
+	return getLocations(home), nil
 }
 
-// Uninstall removes the skill from all known locations
+// Uninstall removes the skill from all known locations.
 func Uninstall() ([]LocationStatus, error) {
 	statuses, err := GetLocations()
 	if err != nil {
@@ -129,4 +159,127 @@ func Uninstall() ([]LocationStatus, error) {
 	}
 
 	return GetLocations()
+}
+
+func fetchSkill(opts InstallOptions) ([]byte, error) {
+	if err := validateRef(opts.Ref); err != nil {
+		return nil, err
+	}
+
+	rawBase := opts.RawBase
+	allowLoopbackHTTP := false
+	if rawBase == "" {
+		rawBase = DefaultRawBase
+	} else {
+		allowLoopbackHTTP = isLoopbackHTTPURL(rawBase)
+	}
+
+	skillURL := fmt.Sprintf("%s/%s/%s", strings.TrimRight(rawBase, "/"), opts.Ref, skillRepoPath)
+	if err := validateDownloadURL(skillURL, allowLoopbackHTTP); err != nil {
+		return nil, err
+	}
+
+	client := opts.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: defaultTimeout}
+	}
+
+	req, err := http.NewRequest(http.MethodGet, skillURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build skill request: %w", err)
+	}
+	req.Header.Set("User-Agent", "gh-share")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download skill from %s: %w", skillURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.Request != nil && resp.Request.URL != nil {
+		if err := validateDownloadURL(resp.Request.URL.String(), allowLoopbackHTTP); err != nil {
+			return nil, err
+		}
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to download skill from %s: HTTP %d", skillURL, resp.StatusCode)
+	}
+
+	data, err := readAllLimited(resp.Body, maxSkillBytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read skill from %s: %w", skillURL, err)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, fmt.Errorf("downloaded skill from %s is empty", skillURL)
+	}
+	return data, nil
+}
+
+func validateRef(ref string) error {
+	if ref == "" {
+		return fmt.Errorf("invalid ref: must not be empty")
+	}
+	if len(ref) > 256 {
+		return fmt.Errorf("invalid ref %q: too long", ref)
+	}
+	if strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") ||
+		strings.HasPrefix(ref, ".") || strings.HasSuffix(ref, ".") ||
+		strings.HasPrefix(ref, "-") ||
+		strings.Contains(ref, "..") || strings.Contains(ref, "//") {
+		return fmt.Errorf("invalid ref %q", ref)
+	}
+	for _, r := range ref {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '.' || r == '_' || r == '-' || r == '/') {
+			return fmt.Errorf("invalid ref %q: contains disallowed character %q", ref, r)
+		}
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackHTTPURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "http") && isLoopbackHost(u.Hostname())
+}
+
+func validateDownloadURL(rawURL string, allowLoopbackHTTP bool) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid download URL %q: %w", rawURL, err)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("invalid download URL %q: missing host", rawURL)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if allowLoopbackHTTP && isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("refusing non-HTTPS download URL: %s", rawURL)
+}
+
+func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("size exceeds maximum allowed limit of %d bytes", limit)
+	}
+	return data, nil
 }
