@@ -45,6 +45,15 @@ var listCmd = &cobra.Command{
 			shares = shares[:listLimit]
 		}
 
+		// For private link-key shares, append #k=... when local MasterKey can unwrap DEK
+		for i := range shares {
+			if shares[i].Private && !shares[i].PasswordProtected {
+				if raw, err := os.ReadFile(shares[i].Path); err == nil {
+					shares[i].URL = resolveShareURL(cfg.BasePagesURL, shares[i].Slug, string(raw), cfg.Owner)
+				}
+			}
+		}
+
 		if listJSON {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
@@ -55,6 +64,9 @@ var listCmd = &cobra.Command{
 		fmt.Printf("%-12s  %-32s  %-35s  %s\n", "----", "----", "-----", "---")
 		for _, s := range shares {
 			title := s.Title
+			if s.Private {
+				title = "🔒 " + title
+			}
 			if len(title) > 33 {
 				title = title[:30] + "..."
 			}

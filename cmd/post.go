@@ -11,6 +11,7 @@ import (
 	"github.com/atotto/clipboard"
 	"github.com/spf13/cobra"
 	"github.com/yuler/gh-share/internal/config"
+	"github.com/yuler/gh-share/internal/crypto"
 	"github.com/yuler/gh-share/internal/git"
 	"github.com/yuler/gh-share/internal/pages"
 )
@@ -26,6 +27,8 @@ var (
 	postOpen     bool
 	postCopy     bool
 	postDraft    bool
+	postPrivate  bool
+	postPassword string
 )
 
 var postCmd = &cobra.Command{
@@ -148,22 +151,50 @@ Examples:
 			return fmt.Errorf("failed to create directory %s: %w", targetDir, err)
 		}
 
-		// If media file, copy it into targetDir
+		isPrivate := postPrivate || postPassword != ""
+		var dek []byte
+		var masterKey []byte
+		if isPrivate {
+			var mkErr error
+			masterKey, mkErr = crypto.LoadMasterKey(cfg.Owner)
+			if mkErr != nil && postPassword == "" {
+				return fmt.Errorf("master key not initialized for %s. Run 'gh share private init' first (or pass --password / set GH_SHARE_MASTER_PASSWORD)", cfg.Owner)
+			}
+			dek, err = crypto.GenerateDEK()
+			if err != nil {
+				return err
+			}
+		}
+
+		// If media file, copy (or encrypt for private shares) into targetDir
 		if postType == "media" && sourceFile != "" {
-			destFile := filepath.Join(targetDir, filepath.Base(sourceFile))
 			inputData, err := os.ReadFile(sourceFile)
 			if err != nil {
 				return err
 			}
-			if err := os.WriteFile(destFile, inputData, 0644); err != nil {
-				return err
-			}
-			relName := "./" + filepath.Base(sourceFile)
-			ext := strings.ToLower(filepath.Ext(sourceFile))
-			if ext == ".mp4" || ext == ".webm" {
-				content = fmt.Sprintf(`<figure><video controls playsinline src="%s"></video></figure>`, relName)
+			if isPrivate {
+				encData, err := crypto.EncryptMedia(dek, inputData)
+				if err != nil {
+					return fmt.Errorf("failed to encrypt media %s: %w", sourceFile, err)
+				}
+				encName := filepath.Base(sourceFile) + ".enc"
+				destFile := filepath.Join(targetDir, encName)
+				if err := os.WriteFile(destFile, encData, 0644); err != nil {
+					return err
+				}
+				content = pages.BuildPrivateMediaHTML("./"+encName, pages.MediaMIME(sourceFile), postTitle)
 			} else {
-				content = fmt.Sprintf(`<figure class="wide"><img src="%s" alt="%s"></figure>`, relName, postTitle)
+				destFile := filepath.Join(targetDir, filepath.Base(sourceFile))
+				if err := os.WriteFile(destFile, inputData, 0644); err != nil {
+					return err
+				}
+				relName := "./" + filepath.Base(sourceFile)
+				ext := strings.ToLower(filepath.Ext(sourceFile))
+				if ext == ".mp4" || ext == ".webm" {
+					content = fmt.Sprintf(`<figure><video controls playsinline src="%s"></video></figure>`, relName)
+				} else {
+					content = fmt.Sprintf(`<figure class="wide"><img src="%s" alt="%s"></figure>`, relName, postTitle)
+				}
 			}
 		}
 
@@ -178,9 +209,35 @@ Examples:
 			CodeFile: filepath.Base(sourceFile),
 		}
 
-		htmlContent, err := pages.BuildHTML(content, opts, cfg.BasePagesURL)
-		if err != nil {
-			return fmt.Errorf("failed to build HTML: %w", err)
+		var htmlContent string
+		var assetsUpdated bool
+		if isPrivate {
+			var bodyHTML string
+			if postType == "raw" {
+				bodyHTML = content
+			} else {
+				bodyHTML, err = pages.RenderBodyHTML(content, postType, postLang, filepath.Base(sourceFile))
+				if err != nil {
+					return fmt.Errorf("failed to render content: %w", err)
+				}
+			}
+			env, err := crypto.BuildEnvelope([]byte(bodyHTML), dek, cfg.Owner, masterKey, postPassword)
+			if err != nil {
+				return fmt.Errorf("failed to encrypt content: %w", err)
+			}
+			htmlContent, err = pages.BuildPrivateHTML(opts, cfg.BasePagesURL, env)
+			if err != nil {
+				return fmt.Errorf("failed to build private HTML: %w", err)
+			}
+			assetsUpdated, err = syncPrivateAssets(cfg.LocalDir)
+			if err != nil {
+				return fmt.Errorf("failed to sync private assets: %w", err)
+			}
+		} else {
+			htmlContent, err = pages.BuildHTML(content, opts, cfg.BasePagesURL)
+			if err != nil {
+				return fmt.Errorf("failed to build HTML: %w", err)
+			}
 		}
 
 		indexPath := filepath.Join(targetDir, "index.html")
@@ -189,11 +246,20 @@ Examples:
 		}
 
 		shareURL := fmt.Sprintf("%ss/%s/", strings.TrimRight(cfg.BasePagesURL, "/")+"/", slug)
+		if isPrivate && postPassword == "" {
+			shareURL += "#k=" + crypto.EncodeKey(dek)
+		}
 
 		if !postDraft {
-			relPath := filepath.Join("s", slug)
+			paths := []string{filepath.Join("s", slug)}
+			if assetsUpdated {
+				paths = append(paths, "assets")
+			}
 			commitMsg := fmt.Sprintf("📝 share: %s", postTitle)
-			if err := git.AddAndCommit(cfg.LocalDir, relPath, commitMsg); err != nil {
+			if isPrivate {
+				commitMsg = fmt.Sprintf("🔒 share: %s", postTitle)
+			}
+			if err := git.AddPathsAndCommit(cfg.LocalDir, paths, commitMsg); err != nil {
 				return err
 			}
 			if err := git.Push(cfg.LocalDir); err != nil {
@@ -201,10 +267,26 @@ Examples:
 			}
 		}
 
-		fmt.Printf("\n✨ Share published successfully!\n")
+		if isPrivate {
+			fmt.Printf("\n🔒 Private share published successfully!\n")
+		} else {
+			fmt.Printf("\n✨ Share published successfully!\n")
+		}
 		fmt.Printf("🔗 URL   : %s\n", shareURL)
 		fmt.Printf("📁 Slug  : %s\n", slug)
-		fmt.Printf("📄 Type  : %s\n\n", postType)
+		fmt.Printf("📄 Type  : %s\n", postType)
+		if isPrivate {
+			if postPassword != "" {
+				if len(masterKey) > 0 {
+					fmt.Printf("🔐 Unlock: password (or owner master password)\n")
+				} else {
+					fmt.Printf("🔐 Unlock: password only (run 'gh share private init' to enable master recovery)\n")
+				}
+			} else {
+				fmt.Printf("🔐 Unlock: link key (#k=...) or owner master password\n")
+			}
+		}
+		fmt.Println()
 
 		if postCopy {
 			if err := clipboard.WriteAll(shareURL); err == nil {
@@ -235,6 +317,8 @@ func init() {
 	postCmd.Flags().BoolVarP(&postOpen, "open", "o", false, "Open URL in browser after publish")
 	postCmd.Flags().BoolVarP(&postCopy, "copy", "c", false, "Copy URL to clipboard after publish")
 	postCmd.Flags().BoolVar(&postDraft, "draft", false, "Create local file without committing or pushing")
+	postCmd.Flags().BoolVarP(&postPrivate, "private", "p", false, "Encrypt share content client-side (AES-256-GCM with #k= link key + master recovery)")
+	postCmd.Flags().StringVar(&postPassword, "password", "", "Encrypt share content with a password (implies --private)")
 
 	rootCmd.AddCommand(postCmd)
 }

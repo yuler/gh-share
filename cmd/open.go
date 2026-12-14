@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -25,7 +27,12 @@ var openCmd = &cobra.Command{
 			if err != nil {
 				slug = pages.CleanSlug(args[0])
 			}
-			targetURL = fmt.Sprintf("%ss/%s/", strings.TrimRight(cfg.BasePagesURL, "/")+"/", slug)
+			indexPath := filepath.Join(cfg.LocalDir, "s", slug, "index.html")
+			if raw, err := os.ReadFile(indexPath); err == nil {
+				targetURL = resolveShareURL(cfg.BasePagesURL, slug, string(raw), cfg.Owner)
+			} else {
+				targetURL = fmt.Sprintf("%ss/%s/", strings.TrimRight(cfg.BasePagesURL, "/")+"/", slug)
+			}
 		}
 
 		fmt.Printf("🌐 Opening: %s\n", targetURL)

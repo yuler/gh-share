@@ -55,7 +55,34 @@ gh share skill install
   gh share post snippet.ts --title "Debounce helper" -c -o
   ```
 
-### 4. Manage and update your shares
+### 4. Private Shares (End-to-End Encrypted)
+
+Publish encrypted shares on your existing GitHub Pages repo with zero external services (AES-256-GCM + Web Crypto API):
+
+```bash
+# One-time setup per machine: derive local MasterKey (~/.config/gh-share/master.key, 0600)
+# Enter the same master password on any new machine to restore full CLI access.
+gh share private init
+
+# Private share with link key (#k=... in URL fragment, never sent to GitHub)
+gh share post secret.md --title "Internal Notes" --private
+
+# Private share with a per-post password (plus owner master-password recovery)
+gh share post spec.md --title "Partner Review" --password "temp-pass"
+
+# Private media (encrypted as .enc blob, decrypted in browser via Blob URL)
+gh share post diagram.png --type media --title "Architecture" --private
+
+# Convert a private share to public (decrypts content and media)
+gh share update 2026-12-14-internal-notes --public
+
+# Rotate your master password across all private shares (existing #k= links stay valid)
+gh share private rotate-master
+```
+
+> Note: Existing `gh share list`, `open`, `edit`, `append`, and `update` automatically unwrap private shares using your local `MasterKey` (no `keys.json` needed). Converting an already-public share to `--private` is blocked because old plaintext remains in public Git history.
+
+### 5. Manage and update your shares
 
 ```bash
 # List all published shares

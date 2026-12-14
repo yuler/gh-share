@@ -2,8 +2,10 @@ package pages
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"html"
+	"mime"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tats-u/goldmark-cjk-friendly/v2"
+	"github.com/yuler/gh-share/internal/crypto"
 	"github.com/yuin/goldmark"
 	gast "github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -67,13 +70,15 @@ var markdown = goldmark.New(
 )
 
 type ShareItem struct {
-	Slug  string    `json:"slug"`
-	Date  string    `json:"date"`
-	Title string    `json:"title"`
-	Lede  string    `json:"lede,omitempty"`
-	URL   string    `json:"url"`
-	Path  string    `json:"path"`
-	MTime time.Time `json:"mtime"`
+	Slug              string    `json:"slug"`
+	Date              string    `json:"date"`
+	Title             string    `json:"title"`
+	Lede              string    `json:"lede,omitempty"`
+	URL               string    `json:"url"`
+	Path              string    `json:"path"`
+	MTime             time.Time `json:"mtime"`
+	Private           bool      `json:"private,omitempty"`
+	PasswordProtected bool      `json:"password_protected,omitempty"`
 }
 
 type CreateOptions struct {
@@ -97,6 +102,7 @@ type PostMetadata struct {
 	Tags      []string `json:"tags,omitempty"`
 	BodyHTML  string   `json:"body_html,omitempty"`
 	RawHTML   bool     `json:"raw_html"`
+	Private   bool     `json:"private,omitempty"`
 	FooterURL string   `json:"footer_url,omitempty"`
 }
 
@@ -113,6 +119,9 @@ var (
 	redirectCanonical  = regexp.MustCompile(`(?i)<link[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["']`)
 	redirectRefreshURL = regexp.MustCompile(`(?i)<meta[^>]*http-equiv=["']refresh["'][^>]*content=["'][^"']*url=([^"'\s>]+)`)
 	redirectAnchorHref = regexp.MustCompile(`(?i)<a\s+href=["']([^"']+)["']`)
+	privateAttrReg     = regexp.MustCompile(`(?i)<html[^>]*data-private\s*=\s*["']true["']`)
+	encryptedScriptReg = regexp.MustCompile(`(?is)<script[^>]*id=["']gh-share-encrypted["'][^>]*>(.*?)</script>`)
+	encMediaAttrReg    = regexp.MustCompile(`data-enc-src="([^"]+)"(?:\s+data-enc-mime="[^"]*")?`)
 )
 
 // ReplaceTitle replaces the <title> tag content in an HTML string
@@ -371,6 +380,8 @@ func ParsePost(htmlContent string) *PostMetadata {
 		meta.FooterURL = strings.TrimSpace(m[1])
 	}
 
+	meta.Private = IsPrivate(htmlContent)
+
 	lower := strings.ToLower(htmlContent)
 	headerEnd := strings.Index(lower, "</header>")
 	footerStart := strings.LastIndex(lower, "<footer")
@@ -559,6 +570,169 @@ func BuildHTML(content string, opts CreateOptions, basePagesURL string) (string,
 	return doc, nil
 }
 
+// IsPrivate reports whether htmlContent is an encrypted private share page.
+func IsPrivate(htmlContent string) bool {
+	return privateAttrReg.MatchString(htmlContent) || encryptedScriptReg.MatchString(htmlContent)
+}
+
+// ParseEncryptedEnvelope extracts the EncryptedEnvelope JSON from a private share HTML page.
+func ParseEncryptedEnvelope(htmlContent string) (*crypto.EncryptedEnvelope, bool, error) {
+	m := encryptedScriptReg.FindStringSubmatch(htmlContent)
+	if len(m) < 2 {
+		return nil, false, nil
+	}
+	var env crypto.EncryptedEnvelope
+	if err := json.Unmarshal([]byte(strings.TrimSpace(m[1])), &env); err != nil {
+		return nil, true, fmt.Errorf("failed to parse encrypted envelope: %w", err)
+	}
+	return &env, true, nil
+}
+
+// BuildPrivateHTML builds an HTML page whose body is encrypted in env.
+func BuildPrivateHTML(opts CreateOptions, basePagesURL string, env *crypto.EncryptedEnvelope) (string, error) {
+	today := opts.Date
+	if today == "" {
+		today = time.Now().Format("2006-01-02")
+	}
+
+	title := opts.Title
+	if title == "" {
+		title = "Untitled Share"
+	}
+
+	themeAttr := ""
+	if opts.Theme != "" {
+		themeAttr = fmt.Sprintf(` data-theme="%s"`, html.EscapeString(opts.Theme))
+	}
+
+	tagsHTML := ""
+	for _, tag := range opts.Tags {
+		tagsHTML += fmt.Sprintf(`<span class="tag">%s</span> `, html.EscapeString(tag))
+	}
+
+	ledeHTML := ""
+	if opts.Lede != "" {
+		ledeHTML = fmt.Sprintf(`<p class="lede">%s</p>`, html.EscapeString(opts.Lede))
+	}
+
+	envJSON, err := json.Marshal(env)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal encrypted envelope: %w", err)
+	}
+
+	escapedTitle := html.EscapeString(title)
+	escapedDesc := html.EscapeString(opts.Lede)
+	if escapedDesc == "" {
+		escapedDesc = escapedTitle
+	}
+
+	doc := fmt.Sprintf(`<!doctype html>
+<html lang="zh-CN" data-private="true"%s>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>%s</title>
+  <meta name="description" content="%s">
+  <meta property="og:title" content="%s">
+  <meta property="og:description" content="%s">
+  <link rel="stylesheet" href="../../assets/share.css">
+  <script src="../../assets/share.js" defer></script>
+</head>
+<body>
+  <main class="page">
+    <header class="meta">
+      <h1>%s</h1>
+      <p><time datetime="%s">%s</time> <span class="tag tag-private">🔒 private</span> %s</p>
+      %s
+    </header>
+
+    <div class="private-shell" data-private-container>
+      <noscript><p class="private-noscript">JavaScript is required to decrypt this private share.</p></noscript>
+    </div>
+    <script type="application/json" id="gh-share-encrypted">%s</script>
+
+    <footer>shared via <a href="%s">gh-share</a></footer>
+  </main>
+</body>
+</html>
+`, themeAttr, escapedTitle, escapedDesc, escapedTitle, escapedDesc, escapedTitle, today, today, tagsHTML, ledeHTML, string(envJSON), basePagesURL)
+
+	return doc, nil
+}
+
+// MediaMIME returns the MIME type for a media file path.
+func MediaMIME(filename string) string {
+	ext := strings.ToLower(filepath.Ext(filename))
+	switch ext {
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".svg":
+		return "image/svg+xml"
+	case ".mp4":
+		return "video/mp4"
+	case ".webm":
+		return "video/webm"
+	}
+	if m := mime.TypeByExtension(ext); m != "" {
+		return m
+	}
+	return "application/octet-stream"
+}
+
+// BuildPrivateMediaHTML builds the encrypted-media figure snippet hydrated by share.js.
+func BuildPrivateMediaHTML(encRelPath, mimeType, title string) string {
+	if strings.HasPrefix(mimeType, "video/") {
+		return fmt.Sprintf(`<figure><video controls playsinline data-enc-src="%s" data-enc-mime="%s"></video></figure>`,
+			html.EscapeString(encRelPath), html.EscapeString(mimeType))
+	}
+	return fmt.Sprintf(`<figure class="wide"><img data-enc-src="%s" data-enc-mime="%s" alt="%s"></figure>`,
+		html.EscapeString(encRelPath), html.EscapeString(mimeType), html.EscapeString(title))
+}
+
+// DecryptMediaFilesInDir decrypts any data-enc-src="./<file>.enc" assets referenced in bodyHTML,
+// writes plaintext files into dir, removes the .enc blobs, and rewrites the HTML to use plain src="...".
+func DecryptMediaFilesInDir(dir string, bodyHTML string, dek []byte) (string, error) {
+	matches := encMediaAttrReg.FindAllStringSubmatch(bodyHTML, -1)
+	updated := bodyHTML
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		fullAttr := m[0]
+		encRel := m[1]
+		encName := strings.TrimPrefix(encRel, "./")
+		if !strings.HasSuffix(encName, ".enc") {
+			continue
+		}
+		plainName := strings.TrimSuffix(encName, ".enc")
+		encPath := filepath.Join(dir, encName)
+		plainPath := filepath.Join(dir, plainName)
+
+		encBytes, err := os.ReadFile(encPath)
+		if err != nil {
+			return "", fmt.Errorf("failed to read encrypted media %s: %w", encPath, err)
+		}
+		plainBytes, err := crypto.DecryptMedia(dek, encBytes)
+		if err != nil {
+			return "", fmt.Errorf("failed to decrypt media %s: %w", encPath, err)
+		}
+		if err := os.WriteFile(plainPath, plainBytes, 0644); err != nil {
+			return "", fmt.Errorf("failed to write decrypted media %s: %w", plainPath, err)
+		}
+		_ = os.Remove(encPath)
+
+		updated = strings.ReplaceAll(updated, fullAttr, fmt.Sprintf(`src="./%s"`, html.EscapeString(plainName)))
+	}
+	return updated, nil
+}
+
 // ListShares scans s/ directory for all shares
 func ListShares(localDir string, basePagesURL string) ([]ShareItem, error) {
 	sDir := filepath.Join(localDir, "s")
@@ -610,6 +784,12 @@ func ListShares(localDir string, basePagesURL string) ([]ShareItem, error) {
 			}
 			if meta.Lede != "" {
 				item.Lede = meta.Lede
+			}
+			if meta.Private {
+				item.Private = true
+				if env, ok, err := ParseEncryptedEnvelope(htmlContent); err == nil && ok && env.PasswordSlot != nil {
+					item.PasswordProtected = true
+				}
 			}
 		}
 
