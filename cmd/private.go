@@ -20,6 +20,7 @@ var (
 	privateInitPassword   string
 	rotateNewPassword     string
 	rotateMasterDraftFlag bool
+	privateInitYes        bool
 )
 
 var privateCmd = &cobra.Command{
@@ -45,6 +46,19 @@ restore full CLI access to all existing private shares.`,
 		cfg, err := config.Resolve(repoFlag, dirFlag)
 		if err != nil {
 			return err
+		}
+
+		if crypto.HasSavedMasterKey(cfg.Owner) && !privateInitYes {
+			if !term.IsTerminal(int(os.Stdin.Fd())) {
+				return fmt.Errorf("MasterKey already exists for %s; pass --yes to reset it", cfg.Owner)
+			}
+			fmt.Fprintf(os.Stderr, "MasterKey already exists for %s. Reset? [y/N] ", cfg.Owner)
+			var ans string
+			_, _ = fmt.Fscanln(os.Stdin, &ans)
+			if a := strings.ToLower(strings.TrimSpace(ans)); a != "y" && a != "yes" {
+				fmt.Println("Aborted; existing MasterKey kept.")
+				return nil
+			}
 		}
 
 		pwd := privateInitPassword
@@ -340,6 +354,7 @@ func resolveShareURL(basePagesURL, slug, htmlContent, owner string) string {
 
 func init() {
 	privateInitCmd.Flags().StringVar(&privateInitPassword, "password", "", "Master password (non-interactive; omit to prompt securely)")
+	privateInitCmd.Flags().BoolVarP(&privateInitYes, "yes", "y", false, "Reset an existing MasterKey without confirmation")
 	privateRotateMasterCmd.Flags().StringVar(&rotateNewPassword, "new-password", "", "New master password (non-interactive; omit to prompt securely)")
 	privateRotateMasterCmd.Flags().BoolVar(&rotateMasterDraftFlag, "draft", false, "Update local files without committing or pushing")
 

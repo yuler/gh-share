@@ -333,6 +333,24 @@ func SaveMasterKey(owner string, key []byte) error {
 	return os.WriteFile(path, data, 0600)
 }
 
+// HasSavedMasterKey reports whether master.key already holds an entry for owner
+// (ignores GH_SHARE_MASTER_PASSWORD).
+func HasSavedMasterKey(owner string) bool {
+	path, err := MasterKeyFilePath()
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	keys := map[string]string{}
+	if json.Unmarshal(data, &keys) != nil {
+		return false
+	}
+	return keys[strings.ToLower(strings.TrimSpace(owner))] != ""
+}
+
 // LoadMasterKey loads the MasterKey for owner from GH_SHARE_MASTER_PASSWORD or master.key.
 func LoadMasterKey(owner string) ([]byte, error) {
 	if envPwd := os.Getenv("GH_SHARE_MASTER_PASSWORD"); envPwd != "" {
