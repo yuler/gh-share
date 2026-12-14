@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/atotto/clipboard"
 	"github.com/spf13/cobra"
@@ -29,6 +30,7 @@ var (
 	postDraft    bool
 	postPrivate  bool
 	postPassword string
+	postWait     bool
 )
 
 var postCmd = &cobra.Command{
@@ -41,7 +43,8 @@ Examples:
   gh share post snippet.go --title "Go routine worker"
   gh share post chat.html --type chat --title "Architecture discussion"
   gh share post --title "Quick thought" "Here is a note..."
-  echo "# Markdown note" | gh share post --title "Product Spec"`,
+  echo "# Markdown note" | gh share post --title "Product Spec"
+  gh share post ./prototype --type raw --title "Prototype" --password secret --wait   # dir: index.html with local css/js inlined`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := config.Resolve(repoFlag, dirFlag)
 		if err != nil {
@@ -54,6 +57,10 @@ Examples:
 
 		if len(args) > 0 {
 			input := args[0]
+			if info, err := os.Stat(input); err == nil && info.IsDir() {
+				// A directory shares its index.html, with local CSS/JS inlined.
+				input = filepath.Join(input, "index.html")
+			}
 			if info, err := os.Stat(input); err == nil && !info.IsDir() {
 				sourceFile = input
 				data, err := os.ReadFile(input)
@@ -63,6 +70,9 @@ Examples:
 				content = string(data)
 
 				ext := strings.ToLower(filepath.Ext(input))
+				if ext == ".html" || ext == ".htm" {
+					content = pages.InlineLocalAssets(content, filepath.Dir(input))
+				}
 				if postTitle == "" {
 					base := filepath.Base(input)
 					postTitle = strings.TrimSuffix(base, ext)
@@ -151,6 +161,9 @@ Examples:
 			return fmt.Errorf("failed to create directory %s: %w", targetDir, err)
 		}
 
+		if postPassword == "" {
+			postPassword = os.Getenv("GH_SHARE_PASSWORD")
+		}
 		isPrivate := postPrivate || postPassword != ""
 		var dek []byte
 		var masterKey []byte
@@ -289,6 +302,15 @@ Examples:
 			}
 		}
 
+		if postWait && !postDraft {
+			fmt.Println("⏳ Waiting for GitHub Pages to deploy...")
+			if err := waitForPage(strings.SplitN(shareURL, "#", 2)[0], 3*time.Minute); err != nil {
+				fmt.Printf("⚠️  %v (it may still go live shortly)\n", err)
+			} else {
+				fmt.Println("✅ Live.")
+			}
+		}
+
 		if postOpen {
 			openBrowser(shareURL)
 		}
@@ -324,7 +346,8 @@ func init() {
 	postCmd.Flags().BoolVarP(&postCopy, "copy", "c", false, "Copy URL to clipboard after publish")
 	postCmd.Flags().BoolVar(&postDraft, "draft", false, "Create local file without committing or pushing")
 	postCmd.Flags().BoolVarP(&postPrivate, "private", "p", false, "Encrypt share content client-side (AES-256-GCM with #k= link key + master recovery)")
-	postCmd.Flags().StringVar(&postPassword, "password", "", "Encrypt share content with a password (implies --private)")
+	postCmd.Flags().StringVar(&postPassword, "password", "", "Encrypt share content with a password (implies --private; or set GH_SHARE_PASSWORD)")
+	postCmd.Flags().BoolVarP(&postWait, "wait", "w", false, "Wait until the page is live on GitHub Pages")
 
 	rootCmd.AddCommand(postCmd)
 }

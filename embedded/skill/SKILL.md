@@ -36,6 +36,11 @@ The fastest way to share content is using the `gh share` CLI:
   ```bash
   gh share post chat.html --type chat --title "Architecture discussion" --slug 2026-11-05-architecture-discussion
   ```
+- **Share a multi-file page** (a directory with `index.html`; local `<link rel=stylesheet>` / `<script src>` are inlined into one HTML):
+  ```bash
+  gh share post ./prototype --type raw --title "Prototype" --slug 2026-12-14-prototype --password "temp-pass" --wait
+  ```
+  `--wait` blocks until GitHub Pages serves the page.
 - **Share from standard input**:
   ```bash
   echo "# My Idea\n\nContent..." | gh share post --title "Product Idea" --type note --slug 2026-11-05-product-idea
@@ -45,8 +50,9 @@ The fastest way to share content is using the `gh share` CLI:
   # Link-key mode (#k=... fragment, never sent to GitHub; requires prior `gh share private init`)
   gh share post secret.md --title "Private Note" --slug 2026-12-14-private-note --private
 
-  # Password mode (clean URL + password prompt; also recoverable with owner master password)
+  # Password mode (clean URL + password input; after unlock the page adds #k=... so refresh needs no password)
   gh share post secret.md --title "Shared Draft" --slug 2026-12-14-shared-draft --password "temp-pass"
+  # Keep the password out of shell history: GH_SHARE_PASSWORD=temp-pass gh share post ...
 
   # Convert a private share to public
   gh share update <slug> --public
