@@ -50,6 +50,11 @@ func TestUpdateAndAppendDraft(t *testing.T) {
 	}
 
 	// Test 1: Update metadata only
+	origRepo, origDir := repoFlag, dirFlag
+	t.Cleanup(func() {
+		repoFlag, dirFlag = origRepo, origDir
+	})
+	repoFlag = "yuler/share"
 	dirFlag = tempDir
 	err := runUpdateShared(updateRunnerOptions{
 		slugInput: slug,
