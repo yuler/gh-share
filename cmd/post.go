@@ -210,7 +210,6 @@ Examples:
 		}
 
 		var htmlContent string
-		var assetsUpdated bool
 		if isPrivate {
 			var bodyHTML string
 			if postType == "raw" {
@@ -229,8 +228,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to build private HTML: %w", err)
 			}
-			assetsUpdated, err = syncPrivateAssets(cfg.LocalDir)
-			if err != nil {
+			if _, err = syncPrivateAssets(cfg.LocalDir); err != nil {
 				return fmt.Errorf("failed to sync private assets: %w", err)
 			}
 		} else {
@@ -251,10 +249,7 @@ Examples:
 		}
 
 		if !postDraft {
-			paths := []string{filepath.Join("s", slug)}
-			if assetsUpdated {
-				paths = append(paths, "assets")
-			}
+			paths := commitPaths(slug, isPrivate)
 			commitMsg := fmt.Sprintf("📝 share: %s", postTitle)
 			if isPrivate {
 				commitMsg = fmt.Sprintf("🔒 share: %s", postTitle)
@@ -300,6 +295,17 @@ Examples:
 
 		return nil
 	},
+}
+
+// commitPaths lists what a post commits. Private posts always include assets/: they may
+// have been synced earlier (e.g. by `private init`) and still be uncommitted, and
+// staging an unchanged path is a no-op.
+func commitPaths(slug string, private bool) []string {
+	paths := []string{filepath.Join("s", slug)}
+	if private {
+		paths = append(paths, "assets")
+	}
+	return paths
 }
 
 func openBrowser(url string) {

@@ -13,7 +13,6 @@
   const THEME_KEY = "share-color-scheme";
   const MASTER_SALT_PREFIX = "gh-share-master-v1:";
   const MASTER_ITERATIONS = 600000;
-  const MASTER_STORAGE_PREFIX = "gh-share-master-key:";
 
   function addCopyButtons() {
     document.querySelectorAll("pre").forEach((pre) => {
@@ -186,173 +185,116 @@
     }
   }
 
-  function addForgetMasterLink(owner) {
-    const footer = document.querySelector(".page > footer");
-    if (!footer || footer.querySelector(".private-forget")) return;
-    const sep = document.createTextNode(" · ");
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "private-forget";
-    btn.textContent = "Forget saved key";
-    btn.addEventListener("click", () => {
-      localStorage.removeItem(MASTER_STORAGE_PREFIX + owner);
-      window.location.reload();
-    });
-    footer.appendChild(sep);
-    footer.appendChild(btn);
+  function bytesToB64Url(bytes) {
+    return bytesToB64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
 
-  async function renderDecryptedBody(container, env, dekBytes, usedSavedMaster) {
+  async function renderDecryptedBody(container, env, dekBytes) {
     const dekKey = await importAesKey(dekBytes);
     const plainBuf = await aesGcmDecrypt(dekKey, b64ToBytes(env.iv), b64ToBytes(env.ct));
     const html = new TextDecoder().decode(plainBuf);
 
     const tpl = document.createElement("template");
     tpl.innerHTML = html;
+    // Scripts inserted via innerHTML are inert; re-create them so they run in order.
+    tpl.content.querySelectorAll("script").forEach((old) => {
+      const s = document.createElement("script");
+      for (const { name, value } of old.attributes) s.setAttribute(name, value);
+      s.textContent = old.textContent;
+      s.async = false;
+      old.replaceWith(s);
+    });
     container.replaceWith(tpl.content);
+
+    if (getFragmentKey() === null) {
+      history.replaceState(null, "", "#k=" + bytesToB64Url(dekBytes));
+    }
 
     await hydrateEncryptedMedia(dekKey);
     addCopyButtons();
     highlight();
     wrapTables();
-
-    if (usedSavedMaster && env.owner) {
-      addForgetMasterLink(env.owner);
-    }
   }
 
-  function renderUnlockForm(container, env, initialError) {
-    const hasPwdSlot = Boolean(env.password_slot);
-    const hasMasterSlot = Boolean(env.master_slot);
-    const hint = hasPwdSlot
-      ? "Enter the share password (or owner master password) to unlock."
-      : "This private share requires a key link (#k=...) or the owner's master password.";
+  async function unlockWithPassword(env, pwd) {
+    if (env.password_slot) {
+      try {
+        const kek = await derivePBKDF2(
+          pwd,
+          b64ToBytes(env.password_slot.salt),
+          env.password_slot.iterations || MASTER_ITERATIONS
+        );
+        const raw = await aesGcmDecrypt(
+          await importAesKey(kek),
+          b64ToBytes(env.password_slot.iv),
+          b64ToBytes(env.password_slot.ct)
+        );
+        return new Uint8Array(raw);
+      } catch {
+        // Fall through to master_slot
+      }
+    }
+    if (env.master_slot && env.owner) {
+      try {
+        const salt = new TextEncoder().encode(MASTER_SALT_PREFIX + env.owner.toLowerCase());
+        const mk = await derivePBKDF2(pwd, salt, MASTER_ITERATIONS);
+        const raw = await aesGcmDecrypt(
+          await importAesKey(mk),
+          b64ToBytes(env.master_slot.iv),
+          b64ToBytes(env.master_slot.ct)
+        );
+        return new Uint8Array(raw);
+      } catch {
+        // Wrong password
+      }
+    }
+    return null;
+  }
 
+  function renderUnlockForm(container, env, failed) {
     container.innerHTML = "";
-    const box = document.createElement("section");
-    box.className = "private-lock";
-
-    const heading = document.createElement("h2");
-    heading.textContent = "🔒 Locked Content";
-    box.appendChild(heading);
-
-    const desc = document.createElement("p");
-    desc.className = "private-hint";
-    desc.textContent = hint;
-    box.appendChild(desc);
-
     const form = document.createElement("form");
-    form.className = "private-form";
-
-    const row = document.createElement("div");
-    row.className = "private-input-row";
+    form.className = "private-unlock";
 
     const input = document.createElement("input");
     input.type = "password";
     input.className = "private-input";
-    input.placeholder = hasPwdSlot ? "Password" : "Master password";
+    input.placeholder = "Password";
     input.autocomplete = "current-password";
+    input.setAttribute("aria-label", "Password");
+    input.autofocus = true;
     input.required = true;
+    form.appendChild(input);
 
-    const submit = document.createElement("button");
-    submit.type = "submit";
-    submit.className = "private-btn";
-    submit.textContent = "Unlock";
-
-    row.appendChild(input);
-    row.appendChild(submit);
-    form.appendChild(row);
-
-    let rememberCheckbox = null;
-    if (hasMasterSlot) {
-      const label = document.createElement("label");
-      label.className = "private-remember";
-      rememberCheckbox = document.createElement("input");
-      rememberCheckbox.type = "checkbox";
-      label.appendChild(rememberCheckbox);
-      label.appendChild(document.createTextNode(" Remember master key on this device"));
-      form.appendChild(label);
-    }
-
-    const errEl = document.createElement("p");
-    errEl.className = "private-error";
-    errEl.setAttribute("role", "alert");
-    if (initialError) errEl.textContent = initialError;
-    form.appendChild(errEl);
+    const fail = () => {
+      input.disabled = false;
+      input.classList.remove("is-error");
+      void input.offsetWidth; // restart the shake animation
+      input.classList.add("is-error");
+      input.value = "";
+      input.focus();
+    };
+    input.addEventListener("input", () => input.classList.remove("is-error"));
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const pwd = input.value;
-      if (!pwd) return;
-
-      submit.disabled = true;
-      submit.textContent = "Unlocking…";
-      errEl.textContent = "";
-
+      if (!pwd || input.disabled) return;
+      input.disabled = true;
+      input.classList.add("is-busy");
       try {
-        let dekBytes = null;
-        let unlockedByMaster = false;
-        let derivedMaster = null;
-
-        if (env.password_slot) {
-          try {
-            const kek = await derivePBKDF2(
-              pwd,
-              b64ToBytes(env.password_slot.salt),
-              env.password_slot.iterations || MASTER_ITERATIONS
-            );
-            const kekKey = await importAesKey(kek);
-            const raw = await aesGcmDecrypt(
-              kekKey,
-              b64ToBytes(env.password_slot.iv),
-              b64ToBytes(env.password_slot.ct)
-            );
-            dekBytes = new Uint8Array(raw);
-          } catch {
-            // Fall through to master_slot
-          }
-        }
-
-        if (!dekBytes && env.master_slot && env.owner) {
-          try {
-            const salt = new TextEncoder().encode(MASTER_SALT_PREFIX + env.owner.toLowerCase());
-            derivedMaster = await derivePBKDF2(pwd, salt, MASTER_ITERATIONS);
-            const mkKey = await importAesKey(derivedMaster);
-            const raw = await aesGcmDecrypt(
-              mkKey,
-              b64ToBytes(env.master_slot.iv),
-              b64ToBytes(env.master_slot.ct)
-            );
-            dekBytes = new Uint8Array(raw);
-            unlockedByMaster = true;
-          } catch {
-            // Wrong password
-          }
-        }
-
-        if (!dekBytes) {
-          errEl.textContent = "Incorrect password. Please try again.";
-          submit.disabled = false;
-          submit.textContent = "Unlock";
-          input.focus();
-          input.select();
-          return;
-        }
-
-        if (unlockedByMaster && derivedMaster && rememberCheckbox?.checked && env.owner) {
-          localStorage.setItem(MASTER_STORAGE_PREFIX + env.owner.toLowerCase(), bytesToB64(derivedMaster));
-        }
-
-        await renderDecryptedBody(container, env, dekBytes, unlockedByMaster && Boolean(rememberCheckbox?.checked));
+        const dekBytes = await unlockWithPassword(env, pwd);
+        if (!dekBytes) throw new Error("wrong password");
+        await renderDecryptedBody(container, env, dekBytes);
       } catch {
-        errEl.textContent = "Failed to decrypt content.";
-        submit.disabled = false;
-        submit.textContent = "Unlock";
+        input.classList.remove("is-busy");
+        fail();
       }
     });
 
-    box.appendChild(form);
-    container.appendChild(box);
+    container.appendChild(form);
+    input.focus();
+    if (failed) fail();
   }
 
   async function initPrivateShare() {
@@ -375,40 +317,17 @@
       return;
     }
 
-    // 1. Try #k=... fragment key
     const fragKey = getFragmentKey();
     if (fragKey) {
       try {
-        const dekBytes = b64UrlToBytes(fragKey);
-        await renderDecryptedBody(container, env, dekBytes, false);
+        await renderDecryptedBody(container, env, b64UrlToBytes(fragKey));
         return;
       } catch {
-        renderUnlockForm(container, env, "The key in this URL is invalid or incomplete.");
+        renderUnlockForm(container, env, true);
         return;
       }
     }
-
-    // 2. Try saved MasterKey in localStorage
-    if (env.master_slot && env.owner) {
-      const saved = localStorage.getItem(MASTER_STORAGE_PREFIX + env.owner.toLowerCase());
-      if (saved) {
-        try {
-          const mkKey = await importAesKey(b64ToBytes(saved));
-          const raw = await aesGcmDecrypt(
-            mkKey,
-            b64ToBytes(env.master_slot.iv),
-            b64ToBytes(env.master_slot.ct)
-          );
-          await renderDecryptedBody(container, env, new Uint8Array(raw), true);
-          return;
-        } catch {
-          // Saved key didn't match; fall back to unlock form
-        }
-      }
-    }
-
-    // 3. Render password unlock UI
-    renderUnlockForm(container, env, "");
+    renderUnlockForm(container, env, false);
   }
 
   function init() {
