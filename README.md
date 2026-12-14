@@ -8,11 +8,28 @@ Share AI conversations, design ideas, code snippets, notes, or media with a sing
 
 ## Installation
 
-Install as a GitHub CLI extension:
+Standalone binary (macOS / Linux), installed to `~/.local/bin`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yuler/gh-share/main/install.sh | sh
+```
+
+Environment variables: `GH_SHARE_INSTALL_DIR` (default `~/.local/bin`), `GH_SHARE_VERSION` (default `latest`).
+
+Or as a GitHub CLI extension:
 
 ```bash
 gh extension install yuler/gh-share
 ```
+
+### Upgrade
+
+```bash
+gh-share upgrade           # latest GitHub Release (checksum verified)
+gh-share upgrade --force   # reinstall even if up to date
+```
+
+When installed as a gh extension, `upgrade` delegates to `gh extension upgrade share`.
 
 ## Quick Start
 

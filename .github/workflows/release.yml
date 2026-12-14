@@ -1,19 +1,144 @@
 name: release
+
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Semver bump (ignored when version is set)
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+      version:
+        description: Explicit version without leading v (optional)
+        type: string
+        required: false
+        default: ""
+
 permissions:
   contents: write
-  id-token: write
-  attestations: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
+    name: Release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: cli/gh-extension-precompile@v2
         with:
-          generate_attestations: true
-          go_version_file: go.mod
+          fetch-depth: 0
+          fetch-tags: true
+          ref: ${{ github.sha }}
+
+      - name: Resolve release plan
+        id: plan
+        env:
+          INPUT_BUMP: ${{ inputs.bump || 'patch' }}
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          CHECK_GITHUB_RELEASE: "1"
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/resolve-release.mjs
+
+      - id: go
+        if: steps.plan.outputs.skip != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - if: steps.plan.outputs.skip != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+
+      - name: Vet and test
+        if: steps.plan.outputs.skip != 'true'
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Cross-compile release binaries and archives
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          printf '%s\n' \
+            darwin/amd64 \
+            darwin/arm64 \
+            linux/amd64 \
+            linux/arm64 \
+            windows/amd64 \
+            windows/arm64 \
+          | xargs -P 3 -I {} bash -euo pipefail -c '
+            IFS=/ read -r goos goarch <<< "$1"
+            ext=""
+            if [ "$goos" = "windows" ]; then ext=".exe"; fi
+            out="dist/${goos}-${goarch}${ext}"
+            echo "Building ${out}..."
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags="-s -w -X github.com/yuler/gh-share/cmd.Version=${TAG}" -o "$out" .
+            stage="$(mktemp -d)"
+            cp "$out" "${stage}/gh-share${ext}"
+            if [ "$goos" = "windows" ]; then
+              (cd "$stage" && zip -q "${OLDPWD}/dist/gh-share_${goos}_${goarch}.zip" "gh-share${ext}")
+            else
+              tar -C "$stage" -czf "dist/gh-share_${goos}_${goarch}.tar.gz" "gh-share${ext}"
+            fi
+            rm -rf "$stage"
+          ' _ {}
+          (cd dist && sha256sum gh-share_*.tar.gz gh-share_*.zip > checksums.txt)
+          ls -lh dist
+
+      # Tag the planned commit only after tests and builds succeed.
+      # A GITHUB_TOKEN tag push does not re-trigger this workflow.
+      - name: Create tag
+        id: tag
+        if: steps.plan.outputs.skip != 'true' && steps.plan.outputs.create_tag == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+          TARGET_SHA: ${{ steps.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git tag "$TAG" "$TARGET_SHA"
+          git push origin "refs/tags/$TAG"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" dist/* \
+            --title "gh-share ${VERSION}" \
+            --generate-notes
+
+      - name: Delete tag if publish failed
+        if: failure() && steps.tag.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists; leaving the tag in place."
+            exit 0
+          fi
+          git push origin ":refs/tags/$TAG"
