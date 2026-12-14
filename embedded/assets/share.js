@@ -15,24 +15,49 @@
   const MASTER_SALT_PREFIX = "gh-share-master-v1:";
   const MASTER_ITERATIONS = 600000;
 
+  function getCopyLiveRegion() {
+    let region = document.querySelector(".copy-status.sr-only");
+    if (!region) {
+      region = document.createElement("span");
+      region.className = "copy-status sr-only";
+      region.setAttribute("role", "status");
+      region.setAttribute("aria-live", "polite");
+      region.setAttribute("aria-atomic", "true");
+      document.body.appendChild(region);
+    }
+    return region;
+  }
+
   function addCopyButtons() {
-    document.querySelectorAll("pre").forEach((pre) => {
+    const pres = document.querySelectorAll("pre");
+    if (!pres.length) return;
+    const liveRegion = getCopyLiveRegion();
+    pres.forEach((pre) => {
       if (pre.querySelector(".copy-btn")) return;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "copy-btn";
+      btn.setAttribute("aria-label", "Copy code snippet");
       btn.textContent = "Copy";
+      let resetTimer = null;
       btn.addEventListener("click", async () => {
         const target = pre.querySelector("code") || pre;
         const clone = target.cloneNode(true);
         clone.querySelectorAll(".copy-btn").forEach((el) => el.remove());
+        let status = "Copied";
         try {
           await navigator.clipboard.writeText((clone.textContent || "").replace(/\n$/, ""));
-          btn.textContent = "Copied";
         } catch {
-          btn.textContent = "Failed";
+          status = "Failed";
         }
-        setTimeout(() => (btn.textContent = "Copy"), 1500);
+        btn.textContent = status;
+        liveRegion.textContent = "";
+        liveRegion.textContent = status;
+        clearTimeout(resetTimer);
+        resetTimer = setTimeout(() => {
+          btn.textContent = "Copy";
+          if (liveRegion.textContent === status) liveRegion.textContent = "";
+        }, 1500);
       });
       pre.appendChild(btn);
     });

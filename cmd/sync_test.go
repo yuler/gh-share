@@ -61,14 +61,24 @@ func setupTestShareRepo(t *testing.T) (remoteDir, localDir string, cfg *config.C
 
 func TestDiffEmbeddedSyncFilesExcludesSkill(t *testing.T) {
 	dir := t.TempDir()
-	changes, err := diffEmbeddedSyncFiles(dir)
+	cfg := &config.Config{
+		Owner:        "yuler",
+		RepoName:     "notes",
+		FullRepo:     "yuler/notes",
+		BasePagesURL: "https://yuler.github.io/notes/",
+		LocalDir:     dir,
+	}
+	changes, err := diffEmbeddedSyncFiles(dir, cfg)
 	if err != nil {
 		t.Fatalf("diffEmbeddedSyncFiles failed: %v", err)
 	}
-	var sawAsset, sawTemplate bool
+	var sawAsset, sawTemplate, saw404, sawIndex, sawWorkflow bool
 	for _, c := range changes {
 		if strings.HasPrefix(c.Path, "skill/") {
 			t.Fatalf("unexpected skill file in sync diff: %s", c.Path)
+		}
+		if strings.HasPrefix(c.Path, "site/") {
+			t.Fatalf("unexpected raw site/ path in sync diff: %s", c.Path)
 		}
 		if strings.HasPrefix(c.Path, "assets/") {
 			sawAsset = true
@@ -76,9 +86,48 @@ func TestDiffEmbeddedSyncFilesExcludesSkill(t *testing.T) {
 		if strings.HasPrefix(c.Path, "templates/") {
 			sawTemplate = true
 		}
+		switch c.Path {
+		case "404.html":
+			saw404 = true
+		case "index.html":
+			sawIndex = true
+		case ".github/workflows/secret-scan.yml":
+			sawWorkflow = true
+		}
 	}
-	if !sawAsset || !sawTemplate {
-		t.Fatalf("expected both assets and templates in sync diff, got asset=%v template=%v", sawAsset, sawTemplate)
+	if !sawAsset || !sawTemplate || !saw404 || !sawIndex || !sawWorkflow {
+		t.Fatalf("expected assets, templates, 404.html, index.html, workflow in sync diff; got asset=%v template=%v 404=%v index=%v workflow=%v",
+			sawAsset, sawTemplate, saw404, sawIndex, sawWorkflow)
+	}
+}
+
+func TestDiffEmbeddedSyncFilesPreservesCustomIndexAndUpdates404(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &config.Config{
+		Owner:        "alice",
+		RepoName:     "notes",
+		FullRepo:     "alice/notes",
+		BasePagesURL: "https://alice.github.io/notes/",
+		LocalDir:     dir,
+	}
+	if err := extractEmbedded(dir, cfg); err != nil {
+		t.Fatalf("extractEmbedded: %v", err)
+	}
+
+	// Custom index.html should be preserved, while stale 404.html should be updated.
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>custom landing</h1>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "404.html"), []byte(`<link rel="stylesheet" href="/share/assets/share.css">`), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	changes, err := diffEmbeddedSyncFiles(dir, cfg)
+	if err != nil {
+		t.Fatalf("diffEmbeddedSyncFiles: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Path != "404.html" || changes[0].Status != "M" {
+		t.Fatalf("expected only 404.html (M) in diff, got %+v", changes)
 	}
 }
 

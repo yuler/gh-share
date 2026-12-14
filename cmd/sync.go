@@ -113,7 +113,7 @@ func runSync(cfg *config.Config, opts syncOptions) (bool, error) {
 		}
 	}
 
-	changes, err := diffEmbeddedSyncFiles(cfg.LocalDir)
+	changes, err := diffEmbeddedSyncFiles(cfg.LocalDir, cfg)
 	if err != nil {
 		return false, fmt.Errorf("failed to inspect templates and assets: %w", err)
 	}
@@ -242,7 +242,7 @@ func applySyncAsPR(cfg *config.Config, changes []syncChange, relPaths []string, 
 	return true, nil
 }
 
-func diffEmbeddedSyncFiles(localDir string) ([]syncChange, error) {
+func diffEmbeddedSyncFiles(localDir string, cfg *config.Config) ([]syncChange, error) {
 	var changes []syncChange
 	err := fs.WalkDir(embedded.Content, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -260,21 +260,57 @@ func diffEmbeddedSyncFiles(localDir string) ([]syncChange, error) {
 			return err
 		}
 
-		dst := filepath.Join(localDir, filepath.FromSlash(path))
-		existing, err := os.ReadFile(dst)
-		if os.IsNotExist(err) {
-			changes = append(changes, syncChange{Path: path, Status: "A", Data: data})
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(existing, data) {
-			changes = append(changes, syncChange{Path: path, Status: "M", Data: data})
-		}
-		return nil
+		return appendSyncFileDiff(&changes, localDir, path, data, false)
 	})
-	return changes, err
+	if err != nil {
+		return nil, err
+	}
+
+	page404HTML, err := embedded.RenderSite404(siteCSSHref(cfg))
+	if err != nil {
+		return nil, err
+	}
+	if err := appendSyncFileDiff(&changes, localDir, "404.html", page404HTML, false); err != nil {
+		return nil, err
+	}
+
+	var owner string
+	if cfg != nil {
+		owner = cfg.Owner
+	}
+	indexHTML, err := embedded.RenderSiteIndex(owner)
+	if err != nil {
+		return nil, err
+	}
+	if err := appendSyncFileDiff(&changes, localDir, "index.html", indexHTML, true); err != nil {
+		return nil, err
+	}
+
+	workflowYML, err := embedded.SiteSecretScanWorkflow()
+	if err != nil {
+		return nil, err
+	}
+	if err := appendSyncFileDiff(&changes, localDir, ".github/workflows/secret-scan.yml", workflowYML, true); err != nil {
+		return nil, err
+	}
+
+	return changes, nil
+}
+
+func appendSyncFileDiff(changes *[]syncChange, localDir, relPath string, data []byte, onlyIfMissing bool) error {
+	dst := filepath.Join(localDir, filepath.FromSlash(relPath))
+	existing, err := os.ReadFile(dst)
+	if os.IsNotExist(err) {
+		*changes = append(*changes, syncChange{Path: relPath, Status: "A", Data: data})
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !onlyIfMissing && !bytes.Equal(existing, data) {
+		*changes = append(*changes, syncChange{Path: relPath, Status: "M", Data: data})
+	}
+	return nil
 }
 
 func applySyncChanges(localDir string, changes []syncChange) error {
