@@ -151,6 +151,18 @@ func CleanSlug(input string) string {
 	return s
 }
 
+// ValidateSafeSlugSegment rejects path traversal, path separators, and leading hyphens
+// in a slug segment used to locate a share directory under s/.
+func ValidateSafeSlugSegment(slug string) error {
+	if slug == "" {
+		return fmt.Errorf("slug cannot be empty")
+	}
+	if slug == "." || slug == ".." || strings.ContainsAny(slug, "/\\") || strings.HasPrefix(slug, "-") {
+		return fmt.Errorf("invalid slug %q: must not contain path separators, '..', or start with '-'", slug)
+	}
+	return nil
+}
+
 // BuildRedirectHTML builds a minimal HTML redirect stub for GitHub Pages.
 // Relative target is ../<newSlug>/; absoluteURL is used for canonical and body link.
 func BuildRedirectHTML(newSlug, absoluteURL string) string {
@@ -162,6 +174,7 @@ func BuildRedirectHTML(newSlug, absoluteURL string) string {
 <head>
   <meta charset="utf-8">
   <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
   <meta http-equiv="refresh" content="0; url=%s">
   <link rel="canonical" href="%s">
   <title>Moved</title>
@@ -229,8 +242,8 @@ func resolveRedirect(localDir, slug string) (string, error) {
 			return current, nil
 		}
 		target := RedirectTarget(htmlContent)
-		if target == "" {
-			return "", fmt.Errorf("share '%s' is a redirect but has no target", current)
+		if err := ValidateSafeSlugSegment(target); err != nil {
+			return "", fmt.Errorf("share '%s' has invalid redirect target %q", current, target)
 		}
 		targetIndex := filepath.Join(localDir, "s", target, "index.html")
 		if _, err := os.Stat(targetIndex); err != nil {
@@ -255,8 +268,8 @@ func FindSlugDir(localDir string, input string) (string, error) {
 
 func findSlug(localDir string, input string, followRedirects bool) (string, error) {
 	slug := CleanSlug(input)
-	if slug == "" {
-		return "", fmt.Errorf("slug cannot be empty")
+	if err := ValidateSafeSlugSegment(slug); err != nil {
+		return "", err
 	}
 
 	sDir := filepath.Join(localDir, "s")
@@ -544,6 +557,7 @@ func BuildHTML(content string, opts CreateOptions, basePagesURL string) (string,
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
   <title>%s</title>
   <meta name="description" content="%s">
   <meta property="og:title" content="%s">
@@ -632,6 +646,7 @@ func BuildPrivateHTML(opts CreateOptions, basePagesURL string, env *crypto.Encry
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
   <title>%s</title>
   <meta name="description" content="%s">
   <meta property="og:title" content="%s">
@@ -686,6 +701,16 @@ func MediaMIME(filename string) string {
 	return "application/octet-stream"
 }
 
+// BuildPublicMediaHTML builds the public media figure snippet with escaped HTML attributes.
+func BuildPublicMediaHTML(relPath, ext, title string) string {
+	escRel := html.EscapeString(relPath)
+	ext = strings.ToLower(ext)
+	if ext == ".mp4" || ext == ".webm" {
+		return fmt.Sprintf(`<figure><video controls playsinline src="%s"></video></figure>`, escRel)
+	}
+	return fmt.Sprintf(`<figure class="wide"><img src="%s" alt="%s"></figure>`, escRel, html.EscapeString(title))
+}
+
 // BuildPrivateMediaHTML builds the encrypted-media figure snippet hydrated by share.js.
 func BuildPrivateMediaHTML(encRelPath, mimeType, title string) string {
 	if strings.HasPrefix(mimeType, "video/") {
@@ -699,6 +724,11 @@ func BuildPrivateMediaHTML(encRelPath, mimeType, title string) string {
 // DecryptMediaFilesInDir decrypts any data-enc-src="./<file>.enc" assets referenced in bodyHTML,
 // writes plaintext files into dir, removes the .enc blobs, and rewrites the HTML to use plain src="...".
 func DecryptMediaFilesInDir(dir string, bodyHTML string, dek []byte) (string, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve share directory %s: %w", dir, err)
+	}
+
 	matches := encMediaAttrReg.FindAllStringSubmatch(bodyHTML, -1)
 	updated := bodyHTML
 	for _, m := range matches {
@@ -712,8 +742,21 @@ func DecryptMediaFilesInDir(dir string, bodyHTML string, dek []byte) (string, er
 			continue
 		}
 		plainName := strings.TrimSuffix(encName, ".enc")
-		encPath := filepath.Join(dir, encName)
-		plainPath := filepath.Join(dir, plainName)
+		if encName == "" || plainName == "" ||
+			encName == "." || encName == ".." || plainName == "." || plainName == ".." ||
+			strings.ContainsAny(encName, "/\\") || strings.Contains(encName, "..") ||
+			filepath.Base(encName) != encName || filepath.IsAbs(encName) {
+			return "", fmt.Errorf("invalid encrypted media path %q: must be a filename within share directory", encRel)
+		}
+
+		encPath, err := filepath.Abs(filepath.Join(absDir, encName))
+		if err != nil || filepath.Dir(encPath) != absDir {
+			return "", fmt.Errorf("encrypted media path %q escapes share directory", encRel)
+		}
+		plainPath, err := filepath.Abs(filepath.Join(absDir, plainName))
+		if err != nil || filepath.Dir(plainPath) != absDir {
+			return "", fmt.Errorf("decrypted media path %q escapes share directory", plainName)
+		}
 
 		encBytes, err := os.ReadFile(encPath)
 		if err != nil {

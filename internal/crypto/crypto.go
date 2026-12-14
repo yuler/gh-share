@@ -307,7 +307,7 @@ func MasterKeyFilePath() (string, error) {
 	return filepath.Join(dir, "master.key"), nil
 }
 
-// SaveMasterKey persists the derived 32-byte MasterKey for owner with 0600 permissions.
+// SaveMasterKey persists the derived 32-byte MasterKey for owner atomically with 0600 permissions.
 func SaveMasterKey(owner string, key []byte) error {
 	if len(key) != KeySize {
 		return fmt.Errorf("invalid master key length: %d", len(key))
@@ -316,7 +316,8 @@ func SaveMasterKey(owner string, key []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
 
@@ -330,7 +331,39 @@ func SaveMasterKey(owner string, key []byte) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0600)
+
+	tmp, err := os.CreateTemp(dir, ".master.key-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // HasSavedMasterKey reports whether master.key already holds an entry for owner

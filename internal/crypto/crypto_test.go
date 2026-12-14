@@ -116,4 +116,26 @@ func TestSaveAndLoadMasterKey(t *testing.T) {
 	if !bytes.Equal(loaded, mk) {
 		t.Fatalf("loaded master key mismatch")
 	}
+
+	// Verify SaveMasterKey atomically tightens looser permissions on an existing file.
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveMasterKey("Yuler", mk); err != nil {
+		t.Fatalf("SaveMasterKey (overwrite): %v", err)
+	}
+	info, err = os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0600 {
+		t.Fatalf("expected 0600 permissions after atomic overwrite, got %o", perm)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "master.key" {
+		t.Fatalf("unexpected files left in config dir: %v", entries)
+	}
 }

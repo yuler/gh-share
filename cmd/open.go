@@ -26,6 +26,9 @@ var openCmd = &cobra.Command{
 			slug, err := pages.FindSlug(cfg.LocalDir, args[0])
 			if err != nil {
 				slug = pages.CleanSlug(args[0])
+				if err := pages.ValidateSafeSlugSegment(slug); err != nil {
+					return err
+				}
 			}
 			indexPath := filepath.Join(cfg.LocalDir, "s", slug, "index.html")
 			if raw, err := os.ReadFile(indexPath); err == nil {

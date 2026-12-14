@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -184,4 +185,74 @@ func makeTarGz(t *testing.T, name string, content []byte) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func makeZip(t *testing.T, name string, content []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestValidateDownloadURL(t *testing.T) {
+	if err := validateDownloadURL("https://github.com/yuler/gh-share/releases/download/v1.0.0/a.tar.gz", false); err != nil {
+		t.Fatalf("expected https URL to succeed: %v", err)
+	}
+	for _, u := range []string{
+		"http://github.com/yuler/gh-share/a.tar.gz",
+		"http://127.0.0.1:8080/a.tar.gz",
+		"file:///etc/passwd",
+		"ftp://example.com/a.tar.gz",
+	} {
+		if err := validateDownloadURL(u, false); err == nil {
+			t.Errorf("validateDownloadURL(%q, false) expected error, got nil", u)
+		}
+	}
+	// Loopback HTTP is only permitted when explicitly allowed (for httptest.NewServer).
+	if err := validateDownloadURL("http://127.0.0.1:8080/a.tar.gz", true); err != nil {
+		t.Errorf("expected loopback http allowed when allowLoopbackHTTP=true: %v", err)
+	}
+	if err := validateDownloadURL("http://example.com/a.tar.gz", true); err == nil {
+		t.Errorf("expected non-loopback http rejected even when allowLoopbackHTTP=true")
+	}
+}
+
+func TestDownloadAndExtractSizeLimits(t *testing.T) {
+	origLimit := maxDownloadBytes
+	maxDownloadBytes = 1024
+	t.Cleanup(func() { maxDownloadBytes = origLimit })
+
+	oversized := bytes.Repeat([]byte("A"), 2048)
+
+	// 1. downloadBytes rejects oversized response
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(oversized)
+	}))
+	defer srv.Close()
+
+	if _, err := downloadBytes(context.Background(), srv.Client(), srv.URL+"/big", true); err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed limit") {
+		t.Fatalf("downloadBytes oversized err = %v, want size limit error", err)
+	}
+
+	// 2. extractTarGz rejects oversized decompressed binary
+	tarGzData := makeTarGz(t, "gh-share", oversized)
+	if _, err := extractTarGz(tarGzData, "gh-share"); err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed limit") {
+		t.Fatalf("extractTarGz oversized err = %v, want size limit error", err)
+	}
+
+	// 3. extractZip rejects oversized decompressed binary
+	zipData := makeZip(t, "gh-share.exe", oversized)
+	if _, err := extractZip(zipData, "gh-share.exe"); err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed limit") {
+		t.Fatalf("extractZip oversized err = %v, want size limit error", err)
+	}
 }
