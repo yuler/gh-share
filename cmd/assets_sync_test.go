@@ -3,6 +3,7 @@ package cmd
 import (
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,5 +60,24 @@ func TestShareJSSecurityGuards(t *testing.T) {
 	}
 	if !strings.Contains(src, "s.integrity = HLJS_SRI") || !strings.Contains(src, `s.crossOrigin = "anonymous"`) {
 		t.Errorf("share.js must enforce SRI integrity and crossOrigin on highlight.js CDN script")
+	}
+	if strings.Contains(src, "code.innerText") {
+		t.Errorf("share.js addCopyButtons must not read code.innerText (pollutes <pre> without <code> with button text)")
+	}
+	if !strings.Contains(src, "cloneNode(true)") || !strings.Contains(src, `clone.querySelectorAll(".copy-btn")`) {
+		t.Errorf("share.js addCopyButtons must clone target and strip .copy-btn before copying")
+	}
+	if !strings.Contains(src, "parseDecryptedPayload") || !strings.Contains(src, "applyDecryptedMetadata") {
+		t.Errorf("share.js must support structured encrypted metadata payload")
+	}
+
+	if nodeBin, err := exec.LookPath("node"); err == nil {
+		tmpJS := filepath.Join(t.TempDir(), "share.js")
+		if err := os.WriteFile(tmpJS, data, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command(nodeBin, "--check", tmpJS).CombinedOutput(); err != nil {
+			t.Fatalf("node --check share.js failed: %s (%v)", string(out), err)
+		}
 	}
 }

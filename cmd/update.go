@@ -199,12 +199,20 @@ func runUpdateShared(opts updateRunnerOptions) error {
 		if err != nil {
 			return err
 		}
-		plainBody, err := crypto.DecryptEnvelope(env, dek)
+		plainBytes, err := crypto.DecryptEnvelope(env, dek)
 		if err != nil {
 			return fmt.Errorf("failed to decrypt existing private share: %w", err)
 		}
-		meta.BodyHTML = string(plainBody)
+		payload, isStructured := pages.ParsePrivatePayload(plainBytes)
+		meta.BodyHTML = payload.Body
 		meta.RawHTML = false
+		if isStructured {
+			if payload.Title != "" {
+				meta.Title = payload.Title
+			}
+			meta.Lede = payload.Lede
+			meta.Tags = payload.Tags
+		}
 	}
 
 	stayPrivate := isPrivate && !opts.makePublic
@@ -304,7 +312,10 @@ func runUpdateShared(opts updateRunnerOptions) error {
 			if err != nil {
 				return fmt.Errorf("failed to encrypt media %s: %w", sourceFile, err)
 			}
-			encName := filepath.Base(sourceFile) + ".enc"
+			encName, err := pages.GenerateRandomMediaFilename()
+			if err != nil {
+				return err
+			}
 			if err := os.WriteFile(filepath.Join(targetDir, encName), encData, 0644); err != nil {
 				return err
 			}
@@ -383,7 +394,16 @@ func runUpdateShared(opts updateRunnerOptions) error {
 		}
 		var err error
 		if stayPrivate {
-			iv, ct, err := crypto.EncryptBytes(dek, []byte(finalBodyHTML))
+			payloadBytes, err := pages.MarshalPrivatePayload(pages.PrivatePayload{
+				Title: finalTitle,
+				Lede:  finalLede,
+				Tags:  finalTags,
+				Body:  finalBodyHTML,
+			})
+			if err != nil {
+				return fmt.Errorf("failed to marshal private payload: %w", err)
+			}
+			iv, ct, err := crypto.EncryptBytes(dek, payloadBytes)
 			if err != nil {
 				return fmt.Errorf("failed to re-encrypt content: %w", err)
 			}
@@ -425,9 +445,9 @@ func runUpdateShared(opts updateRunnerOptions) error {
 				commitMsg = fmt.Sprintf("🔓 share: make public %s", finalTitle)
 			} else if stayPrivate {
 				if opts.isAppend {
-					commitMsg = fmt.Sprintf("🔒 share: append to %s", finalTitle)
+					commitMsg = "🔒 share: append private post"
 				} else {
-					commitMsg = fmt.Sprintf("🔒 share: update %s", finalTitle)
+					commitMsg = "🔒 share: update private post"
 				}
 			} else if opts.isAppend {
 				commitMsg = fmt.Sprintf("📝 share: append to %s", finalTitle)

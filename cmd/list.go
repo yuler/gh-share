@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/yuler/gh-share/internal/config"
+	"github.com/yuler/gh-share/internal/crypto"
 	"github.com/yuler/gh-share/internal/git"
 	"github.com/yuler/gh-share/internal/pages"
 )
@@ -31,7 +32,8 @@ var listCmd = &cobra.Command{
 			return err
 		}
 
-		shares, err := pages.ListShares(cfg.LocalDir, cfg.BasePagesURL)
+		mk, _ := crypto.LoadMasterKey(cfg.Owner)
+		shares, err := pages.ListSharesWithMasterKey(cfg.LocalDir, cfg.BasePagesURL, mk)
 		if err != nil {
 			return fmt.Errorf("failed to list shares: %w", err)
 		}

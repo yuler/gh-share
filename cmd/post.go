@@ -127,10 +127,19 @@ Examples:
 			_ = git.Pull(cfg.LocalDir)
 		}
 
+		isPrivate := postPrivate || postPassword != ""
+
 		// Determine slug
 		slug := postSlug
 		if slug == "" {
-			slug = pages.GenerateSlug(postTitle)
+			if isPrivate {
+				slug, err = pages.GenerateRandomSlug()
+				if err != nil {
+					return err
+				}
+			} else {
+				slug = pages.GenerateSlug(postTitle)
+			}
 		} else if err := validateSlug(slug); err != nil {
 			return err
 		}
@@ -153,7 +162,6 @@ Examples:
 			return fmt.Errorf("failed to create directory %s: %w", targetDir, err)
 		}
 
-		isPrivate := postPrivate || postPassword != ""
 		var dek []byte
 		var masterKey []byte
 		if isPrivate {
@@ -179,7 +187,10 @@ Examples:
 				if err != nil {
 					return fmt.Errorf("failed to encrypt media %s: %w", sourceFile, err)
 				}
-				encName := filepath.Base(sourceFile) + ".enc"
+				encName, err := pages.GenerateRandomMediaFilename()
+				if err != nil {
+					return err
+				}
 				destFile := filepath.Join(targetDir, encName)
 				if err := os.WriteFile(destFile, encData, 0644); err != nil {
 					return err
@@ -223,7 +234,16 @@ Examples:
 					return fmt.Errorf("failed to render content: %w", err)
 				}
 			}
-			env, err := crypto.BuildEnvelope([]byte(bodyHTML), dek, cfg.Owner, masterKey, postPassword)
+			payloadBytes, err := pages.MarshalPrivatePayload(pages.PrivatePayload{
+				Title: postTitle,
+				Lede:  postLede,
+				Tags:  postTags,
+				Body:  bodyHTML,
+			})
+			if err != nil {
+				return fmt.Errorf("failed to marshal private payload: %w", err)
+			}
+			env, err := crypto.BuildEnvelope(payloadBytes, dek, cfg.Owner, masterKey, postPassword)
 			if err != nil {
 				return fmt.Errorf("failed to encrypt content: %w", err)
 			}
@@ -252,7 +272,7 @@ Examples:
 			paths := commitPaths(slug, isPrivate || assetsChanged)
 			commitMsg := fmt.Sprintf("📝 share: %s", postTitle)
 			if isPrivate {
-				commitMsg = fmt.Sprintf("🔒 share: %s", postTitle)
+				commitMsg = "🔒 share: private post"
 			}
 			if err := git.AddPathsAndCommit(cfg.LocalDir, paths, commitMsg); err != nil {
 				return err
@@ -314,7 +334,7 @@ func openBrowser(url string) {
 
 func init() {
 	postCmd.Flags().StringVarP(&postTitle, "title", "t", "", "Title of the share")
-	postCmd.Flags().StringVarP(&postSlug, "slug", "s", "", "Custom slug (ASCII English kebab; default: YYYY-MM-DD-<title>)")
+	postCmd.Flags().StringVarP(&postSlug, "slug", "s", "", "Custom slug (ASCII English kebab; default: YYYY-MM-DD-<title>, or random for private)")
 	postCmd.Flags().StringVar(&postType, "type", "", "Type: note, chat, code, media, or raw")
 	postCmd.Flags().StringVar(&postTheme, "theme", "", "Theme: paper, dark, terminal")
 	postCmd.Flags().StringVar(&postLede, "lede", "", "Subtitle / summary lede")
