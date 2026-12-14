@@ -17,6 +17,18 @@ var mvNoRedirect bool
 
 var asciiSlugReg = regexp.MustCompile(`^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$`)
 
+// validateSlug ensures a user-supplied slug is valid ASCII kebab-case,
+// rejecting path traversal, path separators, and leading hyphens.
+func validateSlug(slug string) error {
+	if slug == "" {
+		return fmt.Errorf("slug cannot be empty")
+	}
+	if !asciiSlugReg.MatchString(slug) {
+		return fmt.Errorf("slug must be ASCII kebab-case (letters, digits, hyphens; no path separators or leading '-'): %q", slug)
+	}
+	return nil
+}
+
 var mvCmd = &cobra.Command{
 	Use:     "mv <old-slug> <new-slug>",
 	Aliases: []string{"rename"},
@@ -46,11 +58,8 @@ links keep working on GitHub Pages (client-side redirect; not HTTP 301/302).
 		}
 
 		newSlug := pages.CleanSlug(args[1])
-		if newSlug == "" {
-			return fmt.Errorf("new slug cannot be empty")
-		}
-		if !asciiSlugReg.MatchString(newSlug) {
-			return fmt.Errorf("new slug must be ASCII kebab-case (letters, digits, hyphens): %q", newSlug)
+		if err := validateSlug(newSlug); err != nil {
+			return fmt.Errorf("invalid new slug: %w", err)
 		}
 		if oldSlug == newSlug {
 			return fmt.Errorf("old and new slug are the same: %s", oldSlug)

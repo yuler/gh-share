@@ -70,7 +70,7 @@ func AddPathsAndCommit(localDir string, relPaths []string, message string) error
 
 // Move renames a path inside the repo with git mv.
 func Move(localDir string, oldRel, newRel string) error {
-	cmd := exec.Command("git", "-C", localDir, "mv", oldRel, newRel)
+	cmd := exec.Command("git", "-C", localDir, "mv", "--", oldRel, newRel)
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
@@ -92,7 +92,7 @@ func Push(localDir string) error {
 
 // RemoveAndCommit removes path, commits and pushes
 func RemoveAndCommit(localDir string, relPath string, message string) error {
-	rmCmd := exec.Command("git", "-C", localDir, "rm", "-rf", relPath)
+	rmCmd := exec.Command("git", "-C", localDir, "rm", "-rf", "--", relPath)
 	var errBuf bytes.Buffer
 	rmCmd.Stderr = &errBuf
 	if err := rmCmd.Run(); err != nil {

@@ -411,3 +411,57 @@ func TestFindSlugBrokenRedirect(t *testing.T) {
 		t.Fatalf("expected missing target error, got %v", err)
 	}
 }
+
+func TestFindSlugRejectsPathTraversal(t *testing.T) {
+	tempDir := t.TempDir()
+	sDir := filepath.Join(tempDir, "s")
+	if err := os.MkdirAll(sDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	// Place an index.html outside s/ to verify exact-match cannot traverse to it.
+	if err := os.WriteFile(filepath.Join(tempDir, "index.html"), []byte("<html>outside</html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	bad := []string{"..", ".", "../", "../../etc", "a/b", `a\b`, "-rf", "--force"}
+	for _, in := range bad {
+		if got, err := FindSlug(tempDir, in); err == nil {
+			t.Errorf("FindSlug(%q) = %q, expected error", in, got)
+		}
+	}
+}
+
+func TestBuildPublicMediaHTMLEscapesAttributes(t *testing.T) {
+	img := BuildPublicMediaHTML(`./a"b<c>.png`, ".png", `Title "quoted" <script>&`)
+	if strings.Contains(img, `<script>`) {
+		t.Fatalf("unescaped script tag in img HTML: %s", img)
+	}
+	if !strings.Contains(img, `src="./a&#34;b&lt;c&gt;.png"`) {
+		t.Fatalf("expected escaped src attribute, got: %s", img)
+	}
+	if !strings.Contains(img, `alt="Title &#34;quoted&#34; &lt;script&gt;&amp;"`) {
+		t.Fatalf("expected escaped alt attribute, got: %s", img)
+	}
+
+	vid := BuildPublicMediaHTML(`./clip"1.mp4`, ".mp4", "ignored")
+	if !strings.Contains(vid, `src="./clip&#34;1.mp4"`) {
+		t.Fatalf("expected escaped video src attribute, got: %s", vid)
+	}
+}
+
+func TestReferrerPolicyMetaInGeneratedPages(t *testing.T) {
+	const wantMeta = `<meta name="referrer" content="no-referrer">`
+
+	doc, err := BuildHTML("hello", CreateOptions{Title: "Test", Type: "note"}, "https://example.com/")
+	if err != nil {
+		t.Fatalf("BuildHTML: %v", err)
+	}
+	if !strings.Contains(doc, wantMeta) {
+		t.Errorf("BuildHTML missing %s", wantMeta)
+	}
+
+	redir := BuildRedirectHTML("target-slug", "https://example.com/s/target-slug/")
+	if !strings.Contains(redir, wantMeta) {
+		t.Errorf("BuildRedirectHTML missing %s", wantMeta)
+	}
+}

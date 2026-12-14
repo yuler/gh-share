@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +25,10 @@ const (
 	defaultAPIBase = "https://api.github.com"
 	defaultRepo    = "yuler/gh-share"
 )
+
+// maxDownloadBytes caps downloaded release assets and extracted binaries (100 MB).
+// Declared as a var so unit tests can override it without allocating 100 MB.
+var maxDownloadBytes int64 = 100 << 20
 
 // Options configures an upgrade run.
 type Options struct {
@@ -124,7 +130,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, fmt.Errorf("release %s does not contain checksums.txt", rel.TagName)
 	}
 
-	checksumsData, err := downloadBytes(ctx, opts.HTTPClient, checksumsURL)
+	allowLoopbackHTTP := isLoopbackHTTPURL(opts.APIBase)
+
+	checksumsData, err := downloadBytes(ctx, opts.HTTPClient, checksumsURL, allowLoopbackHTTP)
 	if err != nil {
 		return res, fmt.Errorf("download checksums.txt: %w", err)
 	}
@@ -133,7 +141,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	archiveData, err := downloadBytes(ctx, opts.HTTPClient, archiveURL)
+	archiveData, err := downloadBytes(ctx, opts.HTTPClient, archiveURL, allowLoopbackHTTP)
 	if err != nil {
 		return res, fmt.Errorf("download %s: %w", res.AssetName, err)
 	}
@@ -211,8 +219,54 @@ func findAssetURL(assets []githubAsset, name string) string {
 	return ""
 }
 
-func downloadBytes(ctx context.Context, client *http.Client, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isLoopbackHTTPURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Scheme, "http") && isLoopbackHost(u.Hostname())
+}
+
+func validateDownloadURL(rawURL string, allowLoopbackHTTP bool) error {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid download URL %q: %w", rawURL, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if allowLoopbackHTTP && isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("refusing non-HTTPS download URL: %s", rawURL)
+}
+
+func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("size exceeds maximum allowed limit of %d bytes", limit)
+	}
+	return data, nil
+}
+
+func downloadBytes(ctx context.Context, client *http.Client, rawURL string, allowLoopbackHTTP bool) ([]byte, error) {
+	if err := validateDownloadURL(rawURL, allowLoopbackHTTP); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -222,10 +276,15 @@ func downloadBytes(ctx context.Context, client *http.Client, url string) ([]byte
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.Request != nil && resp.Request.URL != nil {
+		if err := validateDownloadURL(resp.Request.URL.String(), allowLoopbackHTTP); err != nil {
+			return nil, err
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	return readAllLimited(resp.Body, maxDownloadBytes)
 }
 
 func parseChecksum(data []byte, assetName string) (string, error) {
@@ -262,7 +321,7 @@ func extractTarGz(data []byte, binName string) ([]byte, error) {
 			return nil, err
 		}
 		if filepath.Base(hdr.Name) == binName && hdr.Typeflag == tar.TypeReg {
-			return io.ReadAll(tr)
+			return readAllLimited(tr, maxDownloadBytes)
 		}
 	}
 	return nil, fmt.Errorf("binary %s not found in archive", binName)
@@ -280,7 +339,7 @@ func extractZip(data []byte, binName string) ([]byte, error) {
 				return nil, err
 			}
 			defer rc.Close()
-			return io.ReadAll(rc)
+			return readAllLimited(rc, maxDownloadBytes)
 		}
 	}
 	return nil, fmt.Errorf("binary %s not found in archive", binName)

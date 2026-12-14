@@ -131,6 +131,8 @@ Examples:
 		slug := postSlug
 		if slug == "" {
 			slug = pages.GenerateSlug(postTitle)
+		} else if err := validateSlug(slug); err != nil {
+			return err
 		}
 
 		targetDir := filepath.Join(cfg.LocalDir, "s", slug)
@@ -190,11 +192,7 @@ Examples:
 				}
 				relName := "./" + filepath.Base(sourceFile)
 				ext := strings.ToLower(filepath.Ext(sourceFile))
-				if ext == ".mp4" || ext == ".webm" {
-					content = fmt.Sprintf(`<figure><video controls playsinline src="%s"></video></figure>`, relName)
-				} else {
-					content = fmt.Sprintf(`<figure class="wide"><img src="%s" alt="%s"></figure>`, relName, postTitle)
-				}
+				content = pages.BuildPublicMediaHTML(relName, ext, postTitle)
 			}
 		}
 

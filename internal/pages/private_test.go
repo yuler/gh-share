@@ -41,6 +41,9 @@ func TestBuildAndParsePrivateHTML(t *testing.T) {
 	if strings.Contains(doc, "Top secret plan") {
 		t.Fatalf("plaintext body leaked into private HTML")
 	}
+	if !strings.Contains(doc, `<meta name="referrer" content="no-referrer">`) {
+		t.Fatalf("BuildPrivateHTML missing no-referrer meta tag")
+	}
 	if !IsPrivate(doc) {
 		t.Fatalf("expected IsPrivate to return true")
 	}
@@ -102,5 +105,47 @@ func TestDecryptMediaFilesInDir(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dir, "shot.png"))
 	if err != nil || !bytes.Equal(got, rawPNG) {
 		t.Fatalf("decrypted shot.png mismatch: err=%v", err)
+	}
+}
+
+func TestDecryptMediaFilesInDirRejectsTraversal(t *testing.T) {
+	parentDir := t.TempDir()
+	shareDir := filepath.Join(parentDir, "share")
+	if err := os.MkdirAll(shareDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	dek, err := crypto.GenerateDEK()
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := crypto.EncryptMedia(dek, []byte("secret-outside"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideEnc := filepath.Join(parentDir, "outside.png.enc")
+	if err := os.WriteFile(outsideEnc, enc, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	badAttrs := []string{
+		`<img data-enc-src="../outside.png.enc" data-enc-mime="image/png">`,
+		`<img data-enc-src="./../outside.png.enc" data-enc-mime="image/png">`,
+		`<img data-enc-src="sub/file.png.enc" data-enc-mime="image/png">`,
+		`<img data-enc-src="sub\file.png.enc" data-enc-mime="image/png">`,
+		`<img data-enc-src="/etc/passwd.enc" data-enc-mime="image/png">`,
+		`<img data-enc-src="...enc" data-enc-mime="image/png">`,
+	}
+	for _, body := range badAttrs {
+		if _, err := DecryptMediaFilesInDir(shareDir, body, dek); err == nil {
+			t.Errorf("DecryptMediaFilesInDir(%q) expected error, got nil", body)
+		}
+	}
+
+	// Ensure outside file was neither deleted nor decrypted.
+	if _, err := os.Stat(outsideEnc); err != nil {
+		t.Fatalf("outside.png.enc should remain untouched: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(parentDir, "outside.png")); !os.IsNotExist(err) {
+		t.Fatalf("outside.png should not have been created")
 	}
 }
