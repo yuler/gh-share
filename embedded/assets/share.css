@@ -475,75 +475,42 @@ pre:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
   border-radius: var(--radius);
   background: var(--surface);
 }
-.private-lock h2 {
-  margin: 0 0 0.4em;
-  font-size: 1.2rem;
+.private-error {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #dc2626;
 }
-.private-hint {
-  margin: 0 0 var(--space);
-  font-size: 0.92rem;
-  color: var(--fg-muted);
-}
-.private-form {
+.private-unlock {
   display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-.private-input-row {
-  display: flex;
-  gap: 0.5rem;
+  justify-content: center;
+  padding: 18vh 0;
 }
 .private-input {
-  flex: 1;
-  min-width: 0;
-  padding: 0.55em 0.8em;
+  width: min(100%, 18rem);
+  padding: 0.65em 0.9em;
   font: inherit;
-  font-size: 0.95rem;
+  font-size: 1rem;
+  text-align: center;
   color: var(--fg);
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 0.7);
+  transition: border-color 0.15s, opacity 0.15s;
 }
 .private-input:focus {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.private-btn {
-  padding: 0.55em 1.2em;
-  font: 600 0.92rem/1 var(--font-sans);
-  color: var(--accent-fg);
-  background: var(--accent);
-  border: 0;
-  border-radius: calc(var(--radius) * 0.7);
-  cursor: pointer;
+.private-input.is-busy {
+  opacity: 0.5;
+  cursor: progress;
 }
-.private-btn:disabled {
-  opacity: 0.6;
-  cursor: wait;
+.private-input.is-error {
+  border-color: #dc2626;
+  outline-color: #dc2626;
+  animation: private-shake 0.35s;
 }
-.private-remember {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45em;
-  font-size: 0.85rem;
-  color: var(--fg-muted);
-  cursor: pointer;
-}
-.private-error {
-  margin: 0;
-  min-height: 1.2em;
-  font-size: 0.88rem;
-  color: #dc2626;
-}
-.private-forget {
-  background: none;
-  border: 0;
-  padding: 0;
-  font: inherit;
-  color: var(--fg-muted);
-  text-decoration: underline;
-  cursor: pointer;
-}
-.private-forget:hover {
-  color: var(--accent);
+@keyframes private-shake {
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
 }

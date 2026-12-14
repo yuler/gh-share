@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"os"
@@ -272,30 +273,29 @@ func promptPasswordConfirm(prompt1, prompt2 string) (string, error) {
 	return p1, nil
 }
 
-// syncPrivateAssets ensures localDir/assets/share.js and share.css contain the latest
-// private decryption support. Returns true if files were updated.
+// syncPrivateAssets writes the embedded assets/share.js and share.css into localDir
+// when they differ from what is already there. Returns true if any file changed.
 func syncPrivateAssets(localDir string) (bool, error) {
-	jsPath := filepath.Join(localDir, "assets", "share.js")
-	existing, err := os.ReadFile(jsPath)
-	if err == nil && strings.Contains(string(existing), "gh-share-encrypted") {
-		return false, nil
-	}
-
-	assetsDir := filepath.Join(localDir, "assets")
-	if err := os.MkdirAll(assetsDir, 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(localDir, "assets"), 0755); err != nil {
 		return false, err
 	}
 
+	changed := false
 	for _, rel := range []string{"assets/share.js", "assets/share.css"} {
 		data, err := fs.ReadFile(embedded.Content, rel)
 		if err != nil {
 			return false, err
 		}
-		if err := os.WriteFile(filepath.Join(localDir, rel), data, 0644); err != nil {
+		dst := filepath.Join(localDir, rel)
+		if existing, err := os.ReadFile(dst); err == nil && bytes.Equal(existing, data) {
+			continue
+		}
+		if err := os.WriteFile(dst, data, 0644); err != nil {
 			return false, err
 		}
+		changed = true
 	}
-	return true, nil
+	return changed, nil
 }
 
 // resolvePrivateDEK obtains the DEK for an encrypted share using --key, --password, or local MasterKey.
