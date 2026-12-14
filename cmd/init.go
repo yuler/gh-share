@@ -105,11 +105,6 @@ func extractEmbedded(destDir string) error {
 			return nil
 		}
 
-		// Skip skill folder when bootstrapping the share site
-		if len(path) >= 6 && path[:6] == "skill/" {
-			return nil
-		}
-
 		data, err := fs.ReadFile(embedded.Content, path)
 		if err != nil {
 			return err
