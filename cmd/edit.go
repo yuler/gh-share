@@ -78,10 +78,20 @@ Examples:
 			if err != nil {
 				return err
 			}
-			plainBody, err := crypto.DecryptEnvelope(env, dek)
+			plainBytes, err := crypto.DecryptEnvelope(env, dek)
 			if err != nil {
 				return fmt.Errorf("failed to decrypt private share: %w", err)
 			}
+			payload, isStructured := pages.ParsePrivatePayload(plainBytes)
+			meta := pages.ParsePost(string(initialBytes))
+			if isStructured {
+				if payload.Title != "" {
+					meta.Title = payload.Title
+				}
+				meta.Lede = payload.Lede
+				meta.Tags = payload.Tags
+			}
+			origBody := []byte(payload.Body)
 
 			tmpFile, err := os.CreateTemp("", fmt.Sprintf("gh-share-%s-*.html", slug))
 			if err != nil {
@@ -90,7 +100,7 @@ Examples:
 			tmpPath := tmpFile.Name()
 			defer os.Remove(tmpPath)
 			_ = tmpFile.Chmod(0600)
-			if _, err := tmpFile.Write(plainBody); err != nil {
+			if _, err := tmpFile.Write(origBody); err != nil {
 				tmpFile.Close()
 				return err
 			}
@@ -109,12 +119,25 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to read edited temp file: %w", err)
 			}
-			if bytes.Equal(plainBody, editedBody) {
+			if bytes.Equal(origBody, editedBody) {
 				fmt.Println("No changes made.")
 				return nil
 			}
 
-			iv, ct, err := crypto.EncryptBytes(dek, editedBody)
+			title = meta.Title
+			if title == "" {
+				title = slug
+			}
+			payloadBytes, err := pages.MarshalPrivatePayload(pages.PrivatePayload{
+				Title: title,
+				Lede:  meta.Lede,
+				Tags:  meta.Tags,
+				Body:  string(editedBody),
+			})
+			if err != nil {
+				return fmt.Errorf("failed to marshal private payload: %w", err)
+			}
+			iv, ct, err := crypto.EncryptBytes(dek, payloadBytes)
 			if err != nil {
 				return fmt.Errorf("failed to re-encrypt content: %w", err)
 			}
@@ -125,11 +148,6 @@ Examples:
 				Ciphertext:   ct,
 				MasterSlot:   env.MasterSlot,
 				PasswordSlot: env.PasswordSlot,
-			}
-			meta := pages.ParsePost(string(initialBytes))
-			title = meta.Title
-			if title == "" {
-				title = slug
 			}
 			footerURL := meta.FooterURL
 			if footerURL == "" {
@@ -187,7 +205,7 @@ Examples:
 			commitMsg := editMessage
 			if commitMsg == "" {
 				if isPrivate {
-					commitMsg = fmt.Sprintf("🔒 share: edit %s", title)
+					commitMsg = "🔒 share: edit private post"
 				} else {
 					commitMsg = fmt.Sprintf("📝 share: edit %s", title)
 				}

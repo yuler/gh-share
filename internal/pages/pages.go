@@ -121,7 +121,7 @@ var (
 	redirectAnchorHref = regexp.MustCompile(`(?i)<a\s+href=["']([^"']+)["']`)
 	privateAttrReg     = regexp.MustCompile(`(?i)<html[^>]*data-private\s*=\s*["']true["']`)
 	encryptedScriptReg = regexp.MustCompile(`(?is)<script[^>]*id=["']gh-share-encrypted["'][^>]*>(.*?)</script>`)
-	encMediaAttrReg    = regexp.MustCompile(`data-enc-src="([^"]+)"(?:\s+data-enc-mime="[^"]*")?`)
+	encMediaAttrReg    = regexp.MustCompile(`data-enc-src="([^"]+)"(?:\s+data-enc-mime="([^"]*)")?`)
 )
 
 // ReplaceTitle replaces the <title> tag content in an HTML string
@@ -602,16 +602,12 @@ func ParseEncryptedEnvelope(htmlContent string) (*crypto.EncryptedEnvelope, bool
 	return &env, true, nil
 }
 
-// BuildPrivateHTML builds an HTML page whose body is encrypted in env.
+// BuildPrivateHTML builds an HTML page whose body and metadata are encrypted in env.
+// Outer HTML intentionally uses generic placeholders so title, lede, and tags are never exposed in plaintext.
 func BuildPrivateHTML(opts CreateOptions, basePagesURL string, env *crypto.EncryptedEnvelope) (string, error) {
 	today := opts.Date
 	if today == "" {
 		today = time.Now().Format("2006-01-02")
-	}
-
-	title := opts.Title
-	if title == "" {
-		title = "Untitled Share"
 	}
 
 	themeAttr := ""
@@ -619,25 +615,9 @@ func BuildPrivateHTML(opts CreateOptions, basePagesURL string, env *crypto.Encry
 		themeAttr = fmt.Sprintf(` data-theme="%s"`, html.EscapeString(opts.Theme))
 	}
 
-	tagsHTML := ""
-	for _, tag := range opts.Tags {
-		tagsHTML += fmt.Sprintf(`<span class="tag">%s</span> `, html.EscapeString(tag))
-	}
-
-	ledeHTML := ""
-	if opts.Lede != "" {
-		ledeHTML = fmt.Sprintf(`<p class="lede">%s</p>`, html.EscapeString(opts.Lede))
-	}
-
 	envJSON, err := json.Marshal(env)
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal encrypted envelope: %w", err)
-	}
-
-	escapedTitle := html.EscapeString(title)
-	escapedDesc := html.EscapeString(opts.Lede)
-	if escapedDesc == "" {
-		escapedDesc = escapedTitle
 	}
 
 	doc := fmt.Sprintf(`<!doctype html>
@@ -648,9 +628,6 @@ func BuildPrivateHTML(opts CreateOptions, basePagesURL string, env *crypto.Encry
   <meta name="robots" content="noindex, nofollow">
   <meta name="referrer" content="no-referrer">
   <title>%s</title>
-  <meta name="description" content="%s">
-  <meta property="og:title" content="%s">
-  <meta property="og:description" content="%s">
   <link rel="stylesheet" href="../../assets/share.css">
   <script src="../../assets/share.js" defer></script>
 </head>
@@ -658,8 +635,7 @@ func BuildPrivateHTML(opts CreateOptions, basePagesURL string, env *crypto.Encry
   <main class="page">
     <header class="meta">
       <h1>%s</h1>
-      <p><time datetime="%s">%s</time> <span class="tag tag-private">🔒 private</span> %s</p>
-      %s
+      <p><time datetime="%s">%s</time> <span class="tag tag-private">🔒 private</span></p>
     </header>
 
     <div class="private-shell" data-private-container>
@@ -671,7 +647,7 @@ func BuildPrivateHTML(opts CreateOptions, basePagesURL string, env *crypto.Encry
   </main>
 </body>
 </html>
-`, themeAttr, escapedTitle, escapedDesc, escapedTitle, escapedDesc, escapedTitle, today, today, tagsHTML, ledeHTML, string(envJSON), basePagesURL)
+`, themeAttr, PrivatePlaceholderTitle, PrivatePlaceholderTitle, today, today, string(envJSON), basePagesURL)
 
 	return doc, nil
 }
@@ -737,6 +713,10 @@ func DecryptMediaFilesInDir(dir string, bodyHTML string, dek []byte) (string, er
 		}
 		fullAttr := m[0]
 		encRel := m[1]
+		mimeType := ""
+		if len(m) > 2 {
+			mimeType = m[2]
+		}
 		encName := strings.TrimPrefix(encRel, "./")
 		if !strings.HasSuffix(encName, ".enc") {
 			continue
@@ -747,6 +727,11 @@ func DecryptMediaFilesInDir(dir string, bodyHTML string, dek []byte) (string, er
 			strings.ContainsAny(encName, "/\\") || strings.Contains(encName, "..") ||
 			filepath.Base(encName) != encName || filepath.IsAbs(encName) {
 			return "", fmt.Errorf("invalid encrypted media path %q: must be a filename within share directory", encRel)
+		}
+		if filepath.Ext(plainName) == "" && mimeType != "" {
+			if ext := extForMIME(mimeType); ext != "" && !strings.ContainsAny(ext, "/\\") && !strings.Contains(ext, "..") {
+				plainName += ext
+			}
 		}
 
 		encPath, err := filepath.Abs(filepath.Join(absDir, encName))
@@ -776,8 +761,15 @@ func DecryptMediaFilesInDir(dir string, bodyHTML string, dek []byte) (string, er
 	return updated, nil
 }
 
-// ListShares scans s/ directory for all shares
+// ListShares scans s/ directory for all shares.
 func ListShares(localDir string, basePagesURL string) ([]ShareItem, error) {
+	return ListSharesWithMasterKey(localDir, basePagesURL, nil)
+}
+
+// ListSharesWithMasterKey scans s/ directory for all shares. When masterKey is non-empty,
+// it attempts to locally decrypt private share metadata (title and lede) via master_slot,
+// falling back cleanly to the outer HTML placeholder if decryption fails.
+func ListSharesWithMasterKey(localDir string, basePagesURL string, masterKey []byte) ([]ShareItem, error) {
 	sDir := filepath.Join(localDir, "s")
 	entries, err := os.ReadDir(sDir)
 	if err != nil {
@@ -830,8 +822,24 @@ func ListShares(localDir string, basePagesURL string) ([]ShareItem, error) {
 			}
 			if meta.Private {
 				item.Private = true
-				if env, ok, err := ParseEncryptedEnvelope(htmlContent); err == nil && ok && env.PasswordSlot != nil {
-					item.PasswordProtected = true
+				if env, ok, err := ParseEncryptedEnvelope(htmlContent); err == nil && ok {
+					if env.PasswordSlot != nil {
+						item.PasswordProtected = true
+					}
+					if len(masterKey) == crypto.KeySize && env.MasterSlot != nil {
+						if dek, err := crypto.UnwrapDEKWithMaster(env, masterKey); err == nil {
+							if plain, err := crypto.DecryptEnvelope(env, dek); err == nil {
+								if payload, structured := ParsePrivatePayload(plain); structured {
+									if payload.Title != "" {
+										item.Title = payload.Title
+									}
+									if payload.Lede != "" {
+										item.Lede = payload.Lede
+									}
+								}
+							}
+						}
+					}
 				}
 			}
 		}

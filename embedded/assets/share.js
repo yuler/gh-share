@@ -23,9 +23,11 @@
       btn.className = "copy-btn";
       btn.textContent = "Copy";
       btn.addEventListener("click", async () => {
-        const code = pre.querySelector("code") || pre;
+        const target = pre.querySelector("code") || pre;
+        const clone = target.cloneNode(true);
+        clone.querySelectorAll(".copy-btn").forEach((el) => el.remove());
         try {
-          await navigator.clipboard.writeText(code.innerText.replace(/\n$/, ""));
+          await navigator.clipboard.writeText((clone.textContent || "").replace(/\n$/, ""));
           btn.textContent = "Copied";
         } catch {
           btn.textContent = "Failed";
@@ -220,13 +222,66 @@
     return bytesToB64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
 
+  function parseDecryptedPayload(text) {
+    const trimmed = text.trim();
+    if (trimmed.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && typeof parsed.body === "string") {
+          return parsed;
+        }
+      } catch {
+        // Legacy raw HTML payload
+      }
+    }
+    return { body: text };
+  }
+
+  function applyDecryptedMetadata(payload) {
+    if (typeof payload.title === "string" && payload.title) {
+      document.title = payload.title;
+      const h1 = document.querySelector("header.meta h1");
+      if (h1) h1.textContent = payload.title;
+    }
+
+    const header = document.querySelector("header.meta");
+    if (!header) return;
+
+    if (Array.isArray(payload.tags) && payload.tags.length > 0) {
+      const metaRow = header.querySelector("p:not(.lede)");
+      if (metaRow) {
+        for (const tag of payload.tags) {
+          if (typeof tag !== "string" || !tag) continue;
+          metaRow.appendChild(document.createTextNode(" "));
+          const span = document.createElement("span");
+          span.className = "tag";
+          span.textContent = tag;
+          metaRow.appendChild(span);
+        }
+      }
+    }
+
+    if (typeof payload.lede === "string" && payload.lede) {
+      let lede = header.querySelector("p.lede");
+      if (!lede) {
+        lede = document.createElement("p");
+        lede.className = "lede";
+        header.appendChild(lede);
+      }
+      lede.textContent = payload.lede;
+    }
+  }
+
   async function renderDecryptedBody(container, env, dekBytes) {
     const dekKey = await importAesKey(dekBytes);
     const plainBuf = await aesGcmDecrypt(dekKey, b64ToBytes(env.iv), b64ToBytes(env.ct));
-    const html = new TextDecoder().decode(plainBuf);
+    const decoded = new TextDecoder().decode(plainBuf);
+    const payload = parseDecryptedPayload(decoded);
+
+    applyDecryptedMetadata(payload);
 
     const tpl = document.createElement("template");
-    tpl.innerHTML = html;
+    tpl.innerHTML = payload.body;
     // Scripts inserted via innerHTML are inert; re-create them so they run in order.
     tpl.content.querySelectorAll("script").forEach((old) => {
       const s = document.createElement("script");
