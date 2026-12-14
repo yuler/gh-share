@@ -1,9 +1,13 @@
 package cmd
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/yuler/gh-share/embedded"
 )
 
 func TestSyncPrivateAssets(t *testing.T) {
@@ -37,5 +41,23 @@ func TestCommitPaths(t *testing.T) {
 	got := commitPaths("a", true)
 	if len(got) != 2 || got[1] != "assets" {
 		t.Fatalf("private post must stage assets, got %v", got)
+	}
+}
+
+func TestShareJSSecurityGuards(t *testing.T) {
+	data, err := fs.ReadFile(embedded.Content, "assets/share.js")
+	if err != nil {
+		t.Fatalf("read embedded share.js: %v", err)
+	}
+	src := string(data)
+
+	if strings.Contains(src, "history.replaceState") {
+		t.Errorf("share.js must not write DEK back to URL via history.replaceState")
+	}
+	if !strings.Contains(src, "sessionStorage.setItem") || !strings.Contains(src, "sessionStorage.getItem") {
+		t.Errorf("share.js must persist unlocked DEK in sessionStorage for same-tab refresh")
+	}
+	if !strings.Contains(src, "s.integrity = HLJS_SRI") || !strings.Contains(src, `s.crossOrigin = "anonymous"`) {
+		t.Errorf("share.js must enforce SRI integrity and crossOrigin on highlight.js CDN script")
 	}
 }

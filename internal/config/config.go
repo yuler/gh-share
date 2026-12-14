@@ -5,10 +5,33 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/cli/go-gh/v2/pkg/api"
 )
+
+var validRepoSegmentReg = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+// ParseFullRepo validates and splits an "owner/repo" string.
+func ParseFullRepo(fullRepo string) (string, string, error) {
+	parts := strings.Split(fullRepo, "/")
+	if len(parts) != 2 {
+		return "", "", fmt.Errorf("invalid repository format '%s', expected 'owner/repo'", fullRepo)
+	}
+	owner, repo := parts[0], parts[1]
+	if !isValidRepoSegment(owner) || !isValidRepoSegment(repo) {
+		return "", "", fmt.Errorf("invalid repository '%s': owner and repo must only contain letters, digits, '.', '_', or '-'", fullRepo)
+	}
+	return owner, repo, nil
+}
+
+func isValidRepoSegment(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	return validRepoSegmentReg.MatchString(s)
+}
 
 type Config struct {
 	Owner       string
@@ -42,17 +65,21 @@ func Resolve(repoFlag string, dirFlag string) (*Config, error) {
 		if userResp.Login == "" {
 			return nil, fmt.Errorf("could not determine GitHub username")
 		}
-		cfg.Owner = userResp.Login
-		cfg.RepoName = "share"
+		owner, repo, err := ParseFullRepo(fmt.Sprintf("%s/%s", userResp.Login, "share"))
+		if err != nil {
+			return nil, err
+		}
+		cfg.Owner = owner
+		cfg.RepoName = repo
 		cfg.FullRepo = fmt.Sprintf("%s/%s", cfg.Owner, cfg.RepoName)
 	} else {
-		parts := strings.Split(fullRepo, "/")
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid repository format '%s', expected 'owner/repo'", fullRepo)
+		owner, repo, err := ParseFullRepo(fullRepo)
+		if err != nil {
+			return nil, err
 		}
-		cfg.Owner = parts[0]
-		cfg.RepoName = parts[1]
-		cfg.FullRepo = fullRepo
+		cfg.Owner = owner
+		cfg.RepoName = repo
+		cfg.FullRepo = fmt.Sprintf("%s/%s", owner, repo)
 	}
 
 	// Calculate base GitHub Pages URL
