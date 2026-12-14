@@ -13,6 +13,7 @@ import (
 )
 
 func init() {
+	var check bool
 	var force bool
 	var noSync bool
 	var yes bool
@@ -27,7 +28,7 @@ func init() {
 			if err != nil {
 				return fmt.Errorf("resolve executable path: %w", err)
 			}
-			if upgrade.IsGHExtension(exePath) {
+			if !check && upgrade.IsGHExtension(exePath) {
 				if _, lookErr := exec.LookPath("gh"); lookErr != nil {
 					return fmt.Errorf("gh-share is installed as a gh extension; run `gh extension upgrade share`")
 				}
@@ -44,21 +45,42 @@ func init() {
 				return nil
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 			defer cancel()
 
+			out := cmd.OutOrStdout()
+			rep := upgrade.NewReporter(os.Stderr, upgrade.IsTerminal(os.Stderr))
 			res, err := upgrade.Run(ctx, upgrade.Options{
 				CurrentVersion: Version,
 				Force:          force,
+				CheckOnly:      check,
 				ExecutablePath: exePath,
+				Reporter:       rep,
+				OnResolved: func(info upgrade.Result) {
+					if !info.HasUpdate && !force {
+						fmt.Fprintf(out, "Already up to date (%s)\n", info.FromVersion)
+						return
+					}
+					if info.HasUpdate {
+						fmt.Fprintf(out, "New version available: %s -> %s\n", info.FromVersion, info.ToVersion)
+					} else {
+						fmt.Fprintf(out, "Reinstalling version: %s\n", info.ToVersion)
+					}
+					if info.CompareURL != "" {
+						fmt.Fprintf(out, "Changes: %s\n", info.CompareURL)
+					} else if info.ReleaseURL != "" {
+						fmt.Fprintf(out, "Release: %s\n", info.ReleaseURL)
+					}
+				},
 			})
 			if err != nil {
 				return err
 			}
-			if !res.Upgraded {
-				fmt.Fprintf(cmd.OutOrStdout(), "gh-share is already up to date (%s)\n", res.ToVersion)
-			} else {
-				fmt.Fprintf(cmd.OutOrStdout(), "Upgraded gh-share %s → %s\n", res.FromVersion, res.ToVersion)
+			if check {
+				return nil
+			}
+			if res.Upgraded {
+				fmt.Fprintf(out, "Upgraded %s to %s.\n", res.ExecutablePath, res.ToVersion)
 			}
 			if !noSync {
 				runPostUpgradeSync(exePath, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), yes, pr)
@@ -66,6 +88,7 @@ func init() {
 			return nil
 		},
 	}
+	c.Flags().BoolVar(&check, "check", false, "Only check for a new version and list its changes link")
 	c.Flags().BoolVar(&force, "force", false, "Reinstall even if already on the latest version")
 	c.Flags().BoolVar(&noSync, "no-sync", false, "Skip checking and syncing templates and assets to your local share repo")
 	c.Flags().BoolVarP(&yes, "yes", "y", false, "Commit and push template/asset updates without prompting")
