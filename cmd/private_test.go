@@ -37,6 +37,7 @@ func TestPrivatePostAppendPublicAndGuard(t *testing.T) {
 		postOpen, postCopy, postDraft, postPrivate = false, false, false, false
 		postPassword = ""
 		privateInitPassword, rotateNewPassword = "", ""
+		privateInitYes = false
 		rotateMasterDraftFlag = false
 	})
 
@@ -47,6 +48,15 @@ func TestPrivatePostAppendPublicAndGuard(t *testing.T) {
 	privateInitPassword = "my-master-secret"
 	if err := privateInitCmd.RunE(privateInitCmd, nil); err != nil {
 		t.Fatalf("private init failed: %v", err)
+	}
+
+	// 1b. Re-init without --yes in non-TTY must refuse
+	if err := privateInitCmd.RunE(privateInitCmd, nil); err == nil {
+		t.Fatalf("expected re-init to be refused without --yes")
+	}
+	privateInitYes = true
+	if err := privateInitCmd.RunE(privateInitCmd, nil); err != nil {
+		t.Fatalf("re-init with --yes failed: %v", err)
 	}
 
 	// 2. Post a private note in draft mode
