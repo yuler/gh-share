@@ -11,29 +11,36 @@ import (
 	"github.com/atotto/clipboard"
 	"github.com/spf13/cobra"
 	"github.com/yuler/gh-share/internal/config"
+	"github.com/yuler/gh-share/internal/crypto"
 	"github.com/yuler/gh-share/internal/git"
 	"github.com/yuler/gh-share/internal/pages"
 )
 
 var (
-	updateTitle   string
-	updateTheme   string
-	updateLede    string
-	updateTags    []string
-	updateType    string
-	updateLang    string
-	updateAppend  bool
-	updateOpen    bool
-	updateCopy    bool
-	updateDraft   bool
-	updateMessage string
+	updateTitle    string
+	updateTheme    string
+	updateLede     string
+	updateTags     []string
+	updateType     string
+	updateLang     string
+	updateAppend   bool
+	updateOpen     bool
+	updateCopy     bool
+	updateDraft    bool
+	updateMessage  string
+	updatePublic   bool
+	updatePrivate  bool
+	updateKey      string
+	updatePassword string
 
-	appendType    string
-	appendLang    string
-	appendOpen    bool
-	appendCopy    bool
-	appendDraft   bool
-	appendMessage string
+	appendType     string
+	appendLang     string
+	appendOpen     bool
+	appendCopy     bool
+	appendDraft    bool
+	appendMessage  string
+	appendKey      string
+	appendPassword string
 )
 
 type updateRunnerOptions struct {
@@ -51,6 +58,10 @@ type updateRunnerOptions struct {
 	copyURL      bool
 	draft        bool
 	message      string
+	makePublic   bool
+	makePrivate  bool
+	key          string
+	password     string
 	titleSet     bool
 	themeSet     bool
 	ledeSet      bool
@@ -95,6 +106,10 @@ Examples:
 			copyURL:      updateCopy,
 			draft:        updateDraft,
 			message:      updateMessage,
+			makePublic:   updatePublic,
+			makePrivate:  updatePrivate,
+			key:          updateKey,
+			password:     updatePassword,
 			titleSet:     cmd.Flags().Changed("title"),
 			themeSet:     cmd.Flags().Changed("theme"),
 			ledeSet:      cmd.Flags().Changed("lede"),
@@ -135,6 +150,8 @@ Examples:
 			copyURL:      appendCopy,
 			draft:        appendDraft,
 			message:      appendMessage,
+			key:          appendKey,
+			password:     appendPassword,
 		}
 
 		return runUpdateShared(opts)
@@ -165,7 +182,32 @@ func runUpdateShared(opts updateRunnerOptions) error {
 	if err != nil {
 		return fmt.Errorf("failed to read post at %s: %w", indexPath, err)
 	}
-	meta := pages.ParsePost(string(existingData))
+	existingHTML := string(existingData)
+	meta := pages.ParsePost(existingHTML)
+
+	env, isPrivate, err := pages.ParseEncryptedEnvelope(existingHTML)
+	if err != nil {
+		return err
+	}
+	if !isPrivate && opts.makePrivate {
+		return fmt.Errorf("cannot convert an already-public share ('%s') to private: its plaintext remains in public Git history. Create a new private share with 'gh share post --private' instead", slug)
+	}
+
+	var dek []byte
+	if isPrivate {
+		dek, err = resolvePrivateDEK(env, cfg.Owner, opts.key, opts.password)
+		if err != nil {
+			return err
+		}
+		plainBody, err := crypto.DecryptEnvelope(env, dek)
+		if err != nil {
+			return fmt.Errorf("failed to decrypt existing private share: %w", err)
+		}
+		meta.BodyHTML = string(plainBody)
+		meta.RawHTML = false
+	}
+
+	stayPrivate := isPrivate && !opts.makePublic
 
 	var content string
 	var sourceFile string
@@ -211,7 +253,7 @@ func runUpdateShared(opts updateRunnerOptions) error {
 	}
 
 	hasContentProvided := strings.TrimSpace(content) != "" || opts.contentType == "media"
-	hasMetadataChanges := opts.titleSet || opts.themeSet || opts.ledeSet || opts.tagsSet
+	hasMetadataChanges := opts.titleSet || opts.themeSet || opts.ledeSet || opts.tagsSet || (isPrivate && opts.makePublic)
 
 	if !hasContentProvided && !hasMetadataChanges {
 		if opts.isAppend {
@@ -251,22 +293,34 @@ func runUpdateShared(opts updateRunnerOptions) error {
 		}
 	}
 
-	// If media file, copy it into targetDir
+	// If media file, copy (or encrypt for private shares) into targetDir
 	if opts.contentType == "media" && sourceFile != "" {
-		destFile := filepath.Join(targetDir, filepath.Base(sourceFile))
 		inputData, err := os.ReadFile(sourceFile)
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(destFile, inputData, 0644); err != nil {
-			return err
-		}
-		relName := "./" + filepath.Base(sourceFile)
-		ext := strings.ToLower(filepath.Ext(sourceFile))
-		if ext == ".mp4" || ext == ".webm" {
-			content = fmt.Sprintf(`<figure><video controls playsinline src="%s"></video></figure>`, relName)
+		if stayPrivate {
+			encData, err := crypto.EncryptMedia(dek, inputData)
+			if err != nil {
+				return fmt.Errorf("failed to encrypt media %s: %w", sourceFile, err)
+			}
+			encName := filepath.Base(sourceFile) + ".enc"
+			if err := os.WriteFile(filepath.Join(targetDir, encName), encData, 0644); err != nil {
+				return err
+			}
+			content = pages.BuildPrivateMediaHTML("./"+encName, pages.MediaMIME(sourceFile), finalTitle)
 		} else {
-			content = fmt.Sprintf(`<figure class="wide"><img src="%s" alt="%s"></figure>`, relName, finalTitle)
+			destFile := filepath.Join(targetDir, filepath.Base(sourceFile))
+			if err := os.WriteFile(destFile, inputData, 0644); err != nil {
+				return err
+			}
+			relName := "./" + filepath.Base(sourceFile)
+			ext := strings.ToLower(filepath.Ext(sourceFile))
+			if ext == ".mp4" || ext == ".webm" {
+				content = fmt.Sprintf(`<figure><video controls playsinline src="%s"></video></figure>`, relName)
+			} else {
+				content = fmt.Sprintf(`<figure class="wide"><img src="%s" alt="%s"></figure>`, relName, finalTitle)
+			}
 		}
 	}
 
@@ -332,9 +386,34 @@ func runUpdateShared(opts updateRunnerOptions) error {
 			footerURL = cfg.BasePagesURL
 		}
 		var err error
-		newHTMLDoc, err = pages.BuildHTML(finalBodyHTML, createOpts, footerURL)
-		if err != nil {
-			return fmt.Errorf("failed to build HTML: %w", err)
+		if stayPrivate {
+			iv, ct, err := crypto.EncryptBytes(dek, []byte(finalBodyHTML))
+			if err != nil {
+				return fmt.Errorf("failed to re-encrypt content: %w", err)
+			}
+			newEnv := &crypto.EncryptedEnvelope{
+				Version:      crypto.FormatVersion,
+				Owner:        env.Owner,
+				IV:           iv,
+				Ciphertext:   ct,
+				MasterSlot:   env.MasterSlot,
+				PasswordSlot: env.PasswordSlot,
+			}
+			newHTMLDoc, err = pages.BuildPrivateHTML(createOpts, footerURL, newEnv)
+			if err != nil {
+				return fmt.Errorf("failed to build private HTML: %w", err)
+			}
+		} else {
+			if isPrivate && opts.makePublic {
+				finalBodyHTML, err = pages.DecryptMediaFilesInDir(targetDir, finalBodyHTML, dek)
+				if err != nil {
+					return err
+				}
+			}
+			newHTMLDoc, err = pages.BuildHTML(finalBodyHTML, createOpts, footerURL)
+			if err != nil {
+				return fmt.Errorf("failed to build HTML: %w", err)
+			}
 		}
 	}
 
@@ -346,7 +425,15 @@ func runUpdateShared(opts updateRunnerOptions) error {
 		relPath := filepath.Join("s", slug)
 		commitMsg := opts.message
 		if commitMsg == "" {
-			if opts.isAppend {
+			if isPrivate && opts.makePublic {
+				commitMsg = fmt.Sprintf("🔓 share: make public %s", finalTitle)
+			} else if stayPrivate {
+				if opts.isAppend {
+					commitMsg = fmt.Sprintf("🔒 share: append to %s", finalTitle)
+				} else {
+					commitMsg = fmt.Sprintf("🔒 share: update %s", finalTitle)
+				}
+			} else if opts.isAppend {
 				commitMsg = fmt.Sprintf("📝 share: append to %s", finalTitle)
 			} else {
 				commitMsg = fmt.Sprintf("📝 share: update %s", finalTitle)
@@ -361,6 +448,9 @@ func runUpdateShared(opts updateRunnerOptions) error {
 	}
 
 	shareURL := fmt.Sprintf("%ss/%s/", strings.TrimRight(cfg.BasePagesURL, "/")+"/", slug)
+	if stayPrivate && env.PasswordSlot == nil {
+		shareURL += "#k=" + crypto.EncodeKey(dek)
+	}
 	action := "updated"
 	if opts.isAppend {
 		action = "appended to"
@@ -399,6 +489,10 @@ func init() {
 	updateCmd.Flags().BoolVarP(&updateCopy, "copy", "c", false, "Copy URL to clipboard after update")
 	updateCmd.Flags().BoolVar(&updateDraft, "draft", false, "Update local file without committing or pushing")
 	updateCmd.Flags().StringVarP(&updateMessage, "message", "m", "", "Custom commit message")
+	updateCmd.Flags().BoolVar(&updatePublic, "public", false, "Convert a private share to public (decrypts content and media)")
+	updateCmd.Flags().BoolVar(&updatePrivate, "private", false, "Disallow converting public shares to private (safety guard)")
+	updateCmd.Flags().StringVar(&updateKey, "key", "", "Decryption key (#k=...) for private share if local MasterKey is unavailable")
+	updateCmd.Flags().StringVar(&updatePassword, "password", "", "Password for private share if local MasterKey is unavailable")
 
 	appendCmd.Flags().StringVar(&appendType, "type", "", "Content type: note, chat, code, media, or raw")
 	appendCmd.Flags().StringVar(&appendLang, "code-lang", "", "Language for code block syntax highlighting")
@@ -406,6 +500,8 @@ func init() {
 	appendCmd.Flags().BoolVarP(&appendCopy, "copy", "c", false, "Copy URL to clipboard after append")
 	appendCmd.Flags().BoolVar(&appendDraft, "draft", false, "Append to local file without committing or pushing")
 	appendCmd.Flags().StringVarP(&appendMessage, "message", "m", "", "Custom commit message")
+	appendCmd.Flags().StringVar(&appendKey, "key", "", "Decryption key (#k=...) for private share if local MasterKey is unavailable")
+	appendCmd.Flags().StringVar(&appendPassword, "password", "", "Password for private share if local MasterKey is unavailable")
 
 	rootCmd.AddCommand(updateCmd)
 	rootCmd.AddCommand(appendCmd)

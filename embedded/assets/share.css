@@ -462,3 +462,88 @@ pre:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
   .copy-btn, .theme-toggle { display: none; }
   pre { white-space: pre-wrap; }
 }
+
+/* ---------------------------------------------------------------- Private Share */
+.tag-private {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+}
+
+.private-lock {
+  padding: calc(var(--space) * 1.5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.private-lock h2 {
+  margin: 0 0 0.4em;
+  font-size: 1.2rem;
+}
+.private-hint {
+  margin: 0 0 var(--space);
+  font-size: 0.92rem;
+  color: var(--fg-muted);
+}
+.private-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.private-input-row {
+  display: flex;
+  gap: 0.5rem;
+}
+.private-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.55em 0.8em;
+  font: inherit;
+  font-size: 0.95rem;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.7);
+}
+.private-input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.private-btn {
+  padding: 0.55em 1.2em;
+  font: 600 0.92rem/1 var(--font-sans);
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: 0;
+  border-radius: calc(var(--radius) * 0.7);
+  cursor: pointer;
+}
+.private-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.private-remember {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  font-size: 0.85rem;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.private-error {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: 0.88rem;
+  color: #dc2626;
+}
+.private-forget {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--fg-muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.private-forget:hover {
+  color: var(--accent);
+}
