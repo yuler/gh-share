@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 // EnsureRepo ensures that the target repository is cloned locally.
@@ -106,4 +107,83 @@ func RemoveAndCommit(localDir string, relPath string, message string) error {
 	}
 
 	return Push(localDir)
+}
+
+// CurrentBranch returns the checked-out branch name for localDir.
+func CurrentBranch(localDir string) (string, error) {
+	cmd := exec.Command("git", "-C", localDir, "rev-parse", "--abbrev-ref", "HEAD")
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git rev-parse failed: %s (%w)", errBuf.String(), err)
+	}
+	return strings.TrimSpace(outBuf.String()), nil
+}
+
+// CheckoutNewBranch creates and switches to a new branch from HEAD.
+func CheckoutNewBranch(localDir string, branch string) error {
+	cmd := exec.Command("git", "-C", localDir, "checkout", "-b", branch)
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git checkout -b %s failed: %s (%w)", branch, errBuf.String(), err)
+	}
+	return nil
+}
+
+// Checkout switches to an existing branch or ref.
+func Checkout(localDir string, branch string) error {
+	cmd := exec.Command("git", "-C", localDir, "checkout", branch)
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git checkout %s failed: %s (%w)", branch, errBuf.String(), err)
+	}
+	return nil
+}
+
+// PushBranch pushes a branch to origin and sets upstream tracking.
+func PushBranch(localDir string, branch string) error {
+	cmd := exec.Command("git", "-C", localDir, "push", "-u", "origin", branch)
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git push origin %s failed: %s (%w)", branch, errBuf.String(), err)
+	}
+	return nil
+}
+
+// HasDirtyPaths reports whether any of relPaths have uncommitted changes in localDir.
+func HasDirtyPaths(localDir string, relPaths []string) (bool, error) {
+	if len(relPaths) == 0 {
+		return false, nil
+	}
+	args := append([]string{"-C", localDir, "status", "--porcelain", "--"}, relPaths...)
+	cmd := exec.Command("git", args...)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return false, fmt.Errorf("git status failed: %s (%w)", errBuf.String(), err)
+	}
+	return strings.TrimSpace(outBuf.String()) != "", nil
+}
+
+// CreatePR opens a GitHub pull request for headBranch in fullRepo and returns its URL.
+func CreatePR(localDir, fullRepo, headBranch, title, body string) (string, error) {
+	cmd := exec.Command("gh", "pr", "create",
+		"--repo", fullRepo,
+		"--head", headBranch,
+		"--title", title,
+		"--body", body,
+	)
+	cmd.Dir = localDir
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("gh pr create failed: %s (%w)", strings.TrimSpace(errBuf.String()), err)
+	}
+	return strings.TrimSpace(outBuf.String()), nil
 }
