@@ -10,6 +10,7 @@
  */
 (() => {
   const HLJS = "https://cdn.jsdelivr.net/npm/@highlightjs/cdn-assets@11.11.1/highlight.min.js";
+  const HLJS_SRI = "sha384-RH2xi4eIQ/gjtbs9fUXM68sLSi99C7ZWBRX1vDrVv6GQXRibxXLbwO2NGZB74MbU";
   const THEME_KEY = "share-color-scheme";
   const MASTER_SALT_PREFIX = "gh-share-master-v1:";
   const MASTER_ITERATIONS = 600000;
@@ -46,6 +47,8 @@
     }
     const s = document.createElement("script");
     s.src = HLJS;
+    s.integrity = HLJS_SRI;
+    s.crossOrigin = "anonymous";
     s.onload = () => blocks.forEach((el) => window.hljs.highlightElement(el));
     document.head.appendChild(s);
   }
@@ -162,6 +165,34 @@
     return null;
   }
 
+  function sessionKeyName() {
+    return "gh-share-dek:" + window.location.pathname;
+  }
+
+  function getSessionKey() {
+    try {
+      return sessionStorage.getItem(sessionKeyName());
+    } catch {
+      return null;
+    }
+  }
+
+  function setSessionKey(b64url) {
+    try {
+      sessionStorage.setItem(sessionKeyName(), b64url);
+    } catch {
+      // Ignore storage quota or private browsing errors
+    }
+  }
+
+  function clearSessionKey() {
+    try {
+      sessionStorage.removeItem(sessionKeyName());
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   async function hydrateEncryptedMedia(dekKey) {
     const nodes = document.querySelectorAll("[data-enc-src]");
     for (const el of nodes) {
@@ -207,7 +238,7 @@
     container.replaceWith(tpl.content);
 
     if (getFragmentKey() === null) {
-      history.replaceState(null, "", "#k=" + bytesToB64Url(dekBytes));
+      setSessionKey(bytesToB64Url(dekBytes));
     }
 
     await hydrateEncryptedMedia(dekKey);
@@ -325,6 +356,16 @@
       } catch {
         renderUnlockForm(container, env, true);
         return;
+      }
+    }
+
+    const sessionKey = getSessionKey();
+    if (sessionKey) {
+      try {
+        await renderDecryptedBody(container, env, b64UrlToBytes(sessionKey));
+        return;
+      } catch {
+        clearSessionKey();
       }
     }
     renderUnlockForm(container, env, false);

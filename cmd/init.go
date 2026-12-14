@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/cli/go-gh/v2/pkg/api"
 	"github.com/spf13/cobra"
@@ -58,7 +59,8 @@ var initCmd = &cobra.Command{
 		pagesCheckCmd := exec.Command("gh", "api", fmt.Sprintf("/repos/%s/pages", cfg.FullRepo))
 		if err := pagesCheckCmd.Run(); err != nil {
 			// Pages not enabled, enable it with correct JSON format
-			enableCmd := exec.Command("sh", "-c", fmt.Sprintf("echo '{\"source\":{\"branch\":\"main\",\"path\":\"/\"}}' | gh api -X POST /repos/%s/pages --input -", cfg.FullRepo))
+			enableCmd := exec.Command("gh", "api", "-X", "POST", fmt.Sprintf("/repos/%s/pages", cfg.FullRepo), "--input", "-")
+			enableCmd.Stdin = strings.NewReader(`{"source":{"branch":"main","path":"/"}}`)
 			if err := enableCmd.Run(); err != nil {
 				fmt.Printf("⚠️  Warning: Failed to enable GitHub Pages: %v\n", err)
 				fmt.Printf("   You may need to manually enable GitHub Pages in repository settings\n")
