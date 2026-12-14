@@ -497,6 +497,13 @@ pre:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
   justify-content: center;
   padding: 18vh 0;
 }
+.private-field {
+  position: relative;
+  width: min(100%, 18rem);
+}
+.private-field.is-error {
+  animation: private-shake 0.35s;
+}
 .private-input {
   width: min(100%, 18rem);
   padding: 0.65em 0.9em;
@@ -508,6 +515,10 @@ pre:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) * 0.7);
   transition: border-color 0.15s, opacity 0.15s;
+}
+.private-field .private-input {
+  width: 100%;
+  padding-inline: 2.75em;
 }
 .private-input:focus {
   outline: 2px solid var(--accent);
@@ -521,6 +532,47 @@ pre:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
   border-color: #dc2626;
   outline-color: #dc2626;
   animation: private-shake 0.35s;
+}
+.private-field .private-input.is-error {
+  animation: none;
+}
+.private-submit {
+  position: absolute;
+  top: 50%;
+  right: 0.35em;
+  transform: translateY(-50%);
+  width: 2.1em;
+  height: 2.1em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font: 500 1rem/1 var(--font-sans);
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  border-radius: calc(var(--radius) * 0.5);
+  cursor: pointer;
+  transition: color 0.15s, background-color 0.15s, opacity 0.15s;
+}
+.private-submit:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.private-submit:active:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.private-submit:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.private-submit:disabled {
+  color: var(--fg-muted);
+  opacity: 0.35;
+  cursor: default;
+}
+.private-submit.is-busy {
+  opacity: 0.35;
+  cursor: progress;
 }
 @keyframes private-shake {
   20%, 60% { transform: translateX(-6px); }

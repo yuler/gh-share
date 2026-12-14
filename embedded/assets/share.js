@@ -367,25 +367,51 @@
     const form = document.createElement("form");
     form.className = "private-unlock";
 
+    const field = document.createElement("div");
+    field.className = "private-field";
+
     const input = document.createElement("input");
     input.type = "password";
     input.className = "private-input";
     input.placeholder = "Password";
     input.autocomplete = "current-password";
+    input.enterKeyHint = "go";
     input.setAttribute("aria-label", "Password");
     input.autofocus = true;
     input.required = true;
-    form.appendChild(input);
+
+    const submit = document.createElement("button");
+    submit.type = "submit";
+    submit.className = "private-submit";
+    submit.setAttribute("aria-label", "Unlock");
+    submit.textContent = "→";
+    submit.disabled = true;
+
+    field.append(input, submit);
+    form.appendChild(field);
+
+    const syncSubmit = () => {
+      submit.disabled = input.disabled || !input.value;
+    };
 
     const fail = () => {
       input.disabled = false;
       input.classList.remove("is-error");
-      void input.offsetWidth; // restart the shake animation
+      field.classList.remove("is-error");
+      void field.offsetWidth; // restart the shake animation
       input.classList.add("is-error");
+      field.classList.add("is-error");
       input.value = "";
+      syncSubmit();
       input.focus();
     };
-    input.addEventListener("input", () => input.classList.remove("is-error"));
+    const onInput = () => {
+      input.classList.remove("is-error");
+      field.classList.remove("is-error");
+      syncSubmit();
+    };
+    input.addEventListener("input", onInput);
+    input.addEventListener("change", onInput);
 
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -393,12 +419,15 @@
       if (!pwd || input.disabled) return;
       input.disabled = true;
       input.classList.add("is-busy");
+      submit.classList.add("is-busy");
+      syncSubmit();
       try {
         const dekBytes = await unlockWithPassword(env, pwd);
         if (!dekBytes) throw new Error("wrong password");
         await renderDecryptedBody(container, env, dekBytes);
       } catch {
         input.classList.remove("is-busy");
+        submit.classList.remove("is-busy");
         fail();
       }
     });
