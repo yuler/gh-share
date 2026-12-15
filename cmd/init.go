@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -17,10 +19,16 @@ import (
 	"github.com/yuler/gh-share/internal/git"
 )
 
+const shareRepoDescription = "This repo hosts static shares on GitHub Pages. Powered by https://github.com/yuler/gh-share"
+
+type repoAboutPatcher interface {
+	Patch(path string, body io.Reader, resp interface{}) error
+}
+
 var initCmd = &cobra.Command{
 	Use:   "init",
 	Short: "Initialize the share repository on GitHub and local machine",
-	Long:  "Creates <owner>/share as a public repo, enables GitHub Pages, sets up local clone and starter assets.",
+	Long:  "Creates <owner>/share as a public repo, sets About description/homepage, enables GitHub Pages, and sets up local clone and starter assets.",
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := config.Resolve(repoFlag, dirFlag)
 		if err != nil {
@@ -51,6 +59,14 @@ var initCmd = &cobra.Command{
 			if err := createCmd.Run(); err != nil {
 				return fmt.Errorf("failed to create repo: %s (%w)", errBuf.String(), err)
 			}
+		}
+
+		// 1b. Upsert About description + homepage (new and existing repos)
+		fmt.Printf("📝 Setting repository About for %s...\n", cfg.FullRepo)
+		if err := ensureRepoAbout(client, cfg.FullRepo, cfg.BasePagesURL); err != nil {
+			fmt.Printf("⚠️  Warning: Failed to set repository About: %v\n", err)
+		} else {
+			fmt.Printf("✓ Repository About updated\n")
 		}
 
 		// 2. Ensure GitHub Pages is enabled
@@ -95,6 +111,21 @@ var initCmd = &cobra.Command{
 		fmt.Printf("   Command    : gh share post <file|text>\n\n")
 		return nil
 	},
+}
+
+func shareRepoHomepage(basePagesURL string) string {
+	return strings.TrimRight(basePagesURL, "/")
+}
+
+func ensureRepoAbout(client repoAboutPatcher, fullRepo, basePagesURL string) error {
+	payload, err := json.Marshal(map[string]string{
+		"description": shareRepoDescription,
+		"homepage":    shareRepoHomepage(basePagesURL),
+	})
+	if err != nil {
+		return err
+	}
+	return client.Patch(fmt.Sprintf("repos/%s", fullRepo), bytes.NewReader(payload), nil)
 }
 
 func siteCSSHref(cfg *config.Config) string {
