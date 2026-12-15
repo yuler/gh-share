@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,54 @@ import (
 
 	"github.com/yuler/gh-share/internal/config"
 )
+
+type fakeRepoAboutPatcher struct {
+	path string
+	body []byte
+	err  error
+}
+
+func (f *fakeRepoAboutPatcher) Patch(path string, body io.Reader, resp interface{}) error {
+	f.path = path
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	f.body = data
+	return f.err
+}
+
+func TestShareRepoHomepage(t *testing.T) {
+	if got := shareRepoHomepage("https://alice.github.io/share/"); got != "https://alice.github.io/share" {
+		t.Errorf("shareRepoHomepage() = %q", got)
+	}
+	if got := shareRepoHomepage("https://alice.github.io/"); got != "https://alice.github.io" {
+		t.Errorf("shareRepoHomepage() = %q", got)
+	}
+}
+
+func TestEnsureRepoAbout(t *testing.T) {
+	client := &fakeRepoAboutPatcher{}
+	if err := ensureRepoAbout(client, "alice/share", "https://alice.github.io/share/"); err != nil {
+		t.Fatalf("ensureRepoAbout: %v", err)
+	}
+	if client.path != "repos/alice/share" {
+		t.Errorf("path = %q, want repos/alice/share", client.path)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(client.body, &payload); err != nil {
+		t.Fatalf("unmarshal body: %v", err)
+	}
+	if payload["description"] != shareRepoDescription {
+		t.Errorf("description = %q", payload["description"])
+	}
+	if payload["homepage"] != "https://alice.github.io/share" {
+		t.Errorf("homepage = %q", payload["homepage"])
+	}
+	if !strings.Contains(payload["description"], "https://github.com/yuler/gh-share") {
+		t.Errorf("description missing gh-share link: %q", payload["description"])
+	}
+}
 
 func TestExtractEmbeddedWritesSiteFilesAndWorkflow(t *testing.T) {
 	dir := t.TempDir()
